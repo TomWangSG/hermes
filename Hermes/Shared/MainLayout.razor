@@ -1,0 +1,101 @@
+@using DevExpress.Blazor
+
+@using Indium.Common.DataTransferObjects
+@using Indium.Common.Models
+@using Indium.Components
+@using Indium.Components.Layout
+@using Indium.Components.Assets
+
+@inherits LayoutComponentBase
+
+@inject NavigationManager NavigationManager
+@inject IConfiguration Config
+
+<IndiumThemeProvider DarkMode="false" IncludeTypography="true" />
+<MudDialogProvider />
+<MudSnackbarProvider />
+<MudPopoverProvider />
+
+<div class="MainLayout">
+    <MudLayout>
+        <Header Title="Hermes" TabList="@Items" AssumeVisibility=true />
+        <MudMainContent Class="page">
+            @Body
+        </MudMainContent>
+        <Footer ApplicationID=@AppId />
+    </MudLayout>
+    <TrafficCount TrafficCountUri="@TrafficCountUri" />
+</div>
+
+@code {
+    [CascadingParameter]
+    public LoginModel AdInfo { get; set; } = null!;
+
+    // The shared Header still takes DevExpress menu mappings even though it no longer
+    // renders with DevExpress; same as SDSFinder and ToolMasterBlazor.
+#pragma warning disable
+    private List<DxMenuDataMapping> Items = new List<DxMenuDataMapping>()
+    {
+        new()
+        {
+            Key = "0",
+            Name = "FindShipment",
+            Text = "Find a Shipment",
+            // "/" not "": an empty NavigateUrl renders a link that goes nowhere, so the
+            // tab did nothing when clicked. FindShipment is routed at "/".
+            NavigateUrl = "/"
+        },
+        new()
+        {
+            Key = "1",
+            Name = "Dashboard",
+            Text = "Dashboard",
+            NavigateUrl = "dashboard"
+        },
+        new()
+        {
+            Key = "2",
+            Name = "SearchTransactions",
+            Text = "Transactions",
+            // Everything already opened in Hermes. Find a Shipment stays first because
+            // it is the way in for a shipment nobody has touched yet.
+            NavigateUrl = "transactions"
+        },
+        new()
+        {
+            Key = "3",
+            Name = "Admin",
+            Text = "Admin",
+            NavigateUrl = "admin"
+        }
+        // Administration areas are tabs inside /admin rather than separate top-level
+        // tabs, so the document-type catalogue joins Customer Requirements there.
+    };
+#pragma warning restore
+
+    private int? AppId = null;
+
+    private string TrafficCountUri = "";
+
+    protected override void OnInitialized()
+    {
+        string appName = Config["ApplicationTitle"] ?? string.Empty;
+
+        // Only report traffic from a real deployment, never from a developer's machine.
+        if (NavigationManager.BaseUri.Contains("ica.com"))
+        {
+            string configured = Config["APIs:TrafficCount"] ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                TrafficCountUri = $"{configured}/{appName}";
+            }
+        }
+
+        if (int.TryParse(Config["ApplicationID"], out int parsed))
+        {
+            AppId = parsed;
+        }
+
+        base.OnInitialized();
+    }
+}

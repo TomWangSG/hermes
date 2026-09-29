@@ -1,0 +1,29 @@
+<CascadingAuthenticationState>
+    <Router AppAssembly="@typeof(Program).Assembly">
+        <Found Context="routeData">
+            <AuthorizeRouteView RouteData="@routeData" DefaultLayout="@typeof(MainLayout)">
+                <NotAuthorized>
+                    <MudContainer Class="mt-8">
+                        <MudAlert Severity="Severity.Warning">
+                            You do not have access to this screen. Access is granted by Active
+                            Directory group membership &mdash; contact the service desk if you
+                            believe you should have it.
+                        </MudAlert>
+                    </MudContainer>
+                </NotAuthorized>
+                <Authorizing>
+                    <MudContainer Class="mt-8">
+                        <MudProgressCircular Indeterminate="true" />
+                    </MudContainer>
+                </Authorizing>
+            </AuthorizeRouteView>
+        </Found>
+        <NotFound>
+            <LayoutView Layout="@typeof(MainLayout)">
+                <MudContainer Class="mt-8">
+                    <MudAlert Severity="Severity.Info">That page does not exist.</MudAlert>
+                </MudContainer>
+            </LayoutView>
+        </NotFound>
+    </Router>
+</CascadingAuthenticationState>

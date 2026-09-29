@@ -1,0 +1,10 @@
+@page "/"
+@namespace Hermes.Pages
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+@{
+    Layout = "_Layout";
+}
+@* render-mode="Server" (not ServerPrerendered) matches SDSFinder and ToolMasterBlazor:
+   the component tree renders once the circuit connects, avoiding a prerender/auth
+   double-render. Component rendering is covered by tests in Hermes.Tests instead. *@
+<component type="typeof(App)" render-mode="Server" />

@@ -1,0 +1,339 @@
+@using Hermes.Modules.Services
+
+@inject IDocumentCatalogService Catalog
+@inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject ILogger<DocumentCatalogAdmin> Logger
+
+@*
+    SRS R6 and R15: the master list of document types, maintained by administrators.
+
+    Until now this table was populated by a SQL seed script, so adding a document type
+    meant a deployment. Nothing here deletes - a type is referenced by customer
+    configuration, by every file filed under it and by the audit trail, so retiring one
+    means deactivating it.
+*@
+
+<div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
+    <MudText Typo="Typo.subtitle1">Document catalogue</MudText>
+    <MudChip T="string" Class="ma-0" Size="Size.Small" Variant="Variant.Outlined">
+        @entries.Count(e => e.IsActive) active
+    </MudChip>
+    @if (entries.Any(e => !e.IsActive))
+    {
+        <MudSwitch T="bool" @bind-Value="showInactive" Color="Color.Primary" Class="ma-0">
+            <MudText Typo="Typo.caption">Show retired (@entries.Count(e => !e.IsActive))</MudText>
+        </MudSwitch>
+    }
+    <MudSpacer />
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+               StartIcon="@Icons.Material.Filled.Add"
+               Disabled="@busy" OnClick="@(() => OpenEditor(null))">
+        Add document type
+    </MudButton>
+</div>
+
+<MudText Typo="Typo.body2" Class="mb-3">
+    These are the documents Hermes knows about. Customer Service then chooses which of
+    them each customer requires. A code is used by the bulk import file and appears in
+    stored file names, so it cannot be changed once anything references it.
+</MudText>
+
+@if (loading)
+{
+    <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+}
+else
+{
+    <MudTable Items="@Visible" Dense="true" Hover="true" Elevation="0" Bordered="true"
+              T="CatalogEntry" Class="mb-3">
+        <HeaderContent>
+            <MudTh Style="width:1%">Order</MudTh>
+            <MudTh>Code</MudTh>
+            <MudTh>Name</MudTh>
+            <MudTh>Obtain from</MudTh>
+            <MudTh>File types</MudTh>
+            <MudTh>In use</MudTh>
+            <MudTh Style="white-space:nowrap">Actions</MudTh>
+        </HeaderContent>
+        <RowTemplate Context="entry">
+            <MudTd DataLabel="Order">
+                <MudText Typo="Typo.caption">@entry.SortOrder</MudText>
+            </MudTd>
+            <MudTd DataLabel="Code">
+                <MudText Typo="Typo.body2">@entry.Code</MudText>
+                @if (!entry.IsActive)
+                {
+                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Dark">retired</MudChip>
+                }
+            </MudTd>
+            <MudTd DataLabel="Name">
+                <MudText Typo="Typo.body2">@entry.Name</MudText>
+                @if (!string.IsNullOrWhiteSpace(entry.Description))
+                {
+                    <MudText Typo="Typo.caption">@entry.Description</MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Obtain from">
+                <MudText Typo="Typo.caption">@(entry.TypicalSource ?? "—")</MudText>
+                @if (!string.IsNullOrWhiteSpace(entry.AcquisitionMethod))
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">@entry.AcquisitionMethod</MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="File types">
+                @* Blank means the application-wide list applies, which is the usual case. *@
+                <MudText Typo="Typo.caption">@(entry.AllowedExtensions ?? "any accepted type")</MudText>
+            </MudTd>
+            <MudTd DataLabel="In use">
+                <MudText Typo="Typo.caption">
+                    @entry.RequirementCount customer@(entry.RequirementCount == 1 ? "" : "s")
+                </MudText>
+                <MudText Typo="Typo.caption" Class="d-block">
+                    @entry.DocumentCount file@(entry.DocumentCount == 1 ? "" : "s")
+                </MudText>
+            </MudTd>
+            <MudTd DataLabel="Actions">
+                <div class="d-flex align-center" style="gap:2px;">
+                    <MudTooltip Text="Edit">
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Size="Size.Small"
+                                       Disabled="@busy"
+                                       aria-label="@($"Edit {entry.Name}")"
+                                       OnClick="@(() => OpenEditor(entry))" />
+                    </MudTooltip>
+
+                    @if (entry.IsActive)
+                    {
+                        <MudTooltip Text="@(entry.RequirementCount > 0
+                            ? $"{entry.RequirementCount} customer configuration(s) still ask for this"
+                            : "Retire this document type")">
+                            <MudIconButton Icon="@Icons.Material.Filled.Block" Size="Size.Small"
+                                           Color="Color.Warning"
+                                           Disabled="@busy"
+                                           aria-label="@($"Retire {entry.Name}")"
+                                           OnClick="@(() => SetActive(entry, false))" />
+                        </MudTooltip>
+                    }
+                    else
+                    {
+                        <MudTooltip Text="Bring back into use">
+                            <MudIconButton Icon="@Icons.Material.Filled.Undo" Size="Size.Small"
+                                           Color="Color.Primary"
+                                           Disabled="@busy"
+                                           aria-label="@($"Reactivate {entry.Name}")"
+                                           OnClick="@(() => SetActive(entry, true))" />
+                        </MudTooltip>
+                    }
+                </div>
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    <MudText Typo="Typo.caption" Class="d-block">
+        Retiring a document type keeps it and its history; it stops being offered for new
+        customer configuration. Nothing is ever deleted.
+    </MudText>
+}
+
+<MudDialog @bind-Visible="editorOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(editing is null ? "Add a document type" : $"Edit {editing.Code}")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="draftCode" Label="Code" Variant="Variant.Outlined"
+                      Disabled="@(editing is not null && !editing.CanEditCode)"
+                      HelperText="@CodeHelp()" Class="mb-3" />
+
+        <MudTextField @bind-Value="draftName" Label="Name" Variant="Variant.Outlined" Class="mb-3" />
+
+        <MudTextField @bind-Value="draftDescription" Label="Description" Variant="Variant.Outlined"
+                      Lines="2" Class="mb-3" />
+
+        <MudTextField @bind-Value="draftSource" Label="Obtain from" Variant="Variant.Outlined"
+                      HelperText="Where the shipping technician gets it — Syteline, Piyovi TMS, Certs, SDS."
+                      Class="mb-3" />
+
+        <MudTextField @bind-Value="draftAcquisition" Label="How it is obtained" Variant="Variant.Outlined"
+                      Class="mb-3" />
+
+        <MudTextField @bind-Value="draftExtensions" Label="Accepted file types" Variant="Variant.Outlined"
+                      HelperText="Leave blank to accept anything the application allows. A list here can only narrow that."
+                      Class="mb-3" />
+
+        <MudNumericField T="int" @bind-Value="draftSortOrder" Label="Sort order" Variant="Variant.Outlined"
+                         HelperText="Lower numbers appear first on the checklist." />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => editorOpen = false)">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@busy" OnClick="@Save">
+            @(editing is null ? "Add" : "Save")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private IReadOnlyList<CatalogEntry> entries = [];
+    private bool loading = true;
+    private bool busy;
+    private bool showInactive;
+
+    private bool editorOpen;
+    private CatalogEntry? editing;
+
+    private string draftCode = "";
+    private string draftName = "";
+    private string? draftDescription;
+    private string? draftSource;
+    private string? draftAcquisition;
+    private string? draftExtensions;
+    private int draftSortOrder;
+
+    private IEnumerable<CatalogEntry> Visible =>
+        showInactive ? entries : entries.Where(e => e.IsActive);
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        loading = true;
+
+        try
+        {
+            entries = await Catalog.LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load the document catalogue.");
+            Snackbar.Add("Could not load the catalogue. The error has been logged.", Severity.Error);
+            entries = [];
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void OpenEditor(CatalogEntry? entry)
+    {
+        editing = entry;
+
+        draftCode = entry?.Code ?? "";
+        draftName = entry?.Name ?? "";
+        draftDescription = entry?.Description;
+        draftSource = entry?.TypicalSource;
+        draftAcquisition = entry?.AcquisitionMethod;
+        draftExtensions = entry?.AllowedExtensions;
+
+        // A new type sorts after everything else rather than colliding at zero, which
+        // would otherwise bury it among whatever else shares that order.
+        draftSortOrder = entry?.SortOrder ?? (entries.Count == 0 ? 10 : entries.Max(e => e.SortOrder) + 10);
+
+        editorOpen = true;
+    }
+
+    private string CodeHelp() =>
+        editing is not null && !editing.CanEditCode
+            ? $"Locked: {editing.RequirementCount} customer configuration(s) and "
+              + $"{editing.DocumentCount} file(s) reference this code."
+            : "Letters, numbers, hyphens and underscores. Used by the bulk import file.";
+
+    private async Task Save()
+    {
+        if (busy)
+        {
+            return;
+        }
+
+        busy = true;
+
+        try
+        {
+            CatalogDraft draft = new()
+            {
+                Code = draftCode,
+                Name = draftName,
+                Description = draftDescription,
+                TypicalSource = draftSource,
+                AcquisitionMethod = draftAcquisition,
+                AllowedExtensions = draftExtensions,
+                SortOrder = draftSortOrder
+            };
+
+            string user = await UserAsync();
+
+            CatalogResult result = editing is null
+                ? await Catalog.CreateAsync(draft, user)
+                : await Catalog.UpdateAsync(editing.Id, draft, user);
+
+            if (!result.Ok)
+            {
+                // Kept on screen: the message explains what to do instead, and the
+                // dialog stays open so the entry is not lost.
+                Snackbar.Add(result.Error, Severity.Warning, c => c.RequireInteraction = true);
+                return;
+            }
+
+            Snackbar.Add(
+                editing is null ? $"{draftCode.ToUpperInvariant()} added." : $"{editing.Code} saved.",
+                Severity.Success);
+
+            editorOpen = false;
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not save document type {Code}.", draftCode);
+            Snackbar.Add("Could not save that. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SetActive(CatalogEntry entry, bool isActive)
+    {
+        if (busy)
+        {
+            return;
+        }
+
+        busy = true;
+
+        try
+        {
+            CatalogResult result = await Catalog.SetActiveAsync(entry.Id, isActive, await UserAsync());
+
+            if (!result.Ok)
+            {
+                Snackbar.Add(result.Error, Severity.Warning, c => c.RequireInteraction = true);
+                return;
+            }
+
+            Snackbar.Add(
+                isActive ? $"{entry.Code} is back in use." : $"{entry.Code} retired.",
+                Severity.Success);
+
+            await ReloadAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not change the active flag for {Code}.", entry.Code);
+            Snackbar.Add("Could not save that. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task<string> UserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+}

@@ -1,0 +1,596 @@
+﻿@page "/"
+@*
+    Reached from a search result. The packet already holds a snapshot of everything the
+    detail tiles show, so opening by id reads Hermes alone - no Syteline round trip, and
+    a shipment stays openable when Syteline is down.
+*@
+@page "/shipment/{PacketId:int}"
+@attribute [Authorize(Policy = "User")]
+
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+@using Hermes.Modules.Syteline
+
+@inject ISytelineShipmentReader Reader
+@inject IShipCarrierLookup Carriers
+@inject IPacketService Packets
+@inject IChecklistService Checklists
+@inject AuthenticationStateProvider AuthState
+@inject ILogger<FindShipment> Logger
+
+<PageTitle>Find a shipment — Hermes</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.Large" Class="mt-6">
+
+    <MudText Typo="Typo.h5" Class="mb-2">Find a shipment</MudText>
+    <MudText Typo="Typo.body2" Class="mb-4">
+        Enter the tracking number from the shipping label. If the shipment has no tracking
+        number recorded, enter the customer order number instead.
+    </MudText>
+
+    <MudPaper Class="pa-6 mb-4" Elevation="1">
+        <MudTextField @bind-Value="lookupValue"
+                      Label="Tracking number or order number"
+                      Variant="Variant.Outlined"
+                      Immediate="true"
+                      OnKeyUp="@OnKeyUp"
+                      Disabled="@isSearching"
+                      Adornment="Adornment.End"
+                      AdornmentIcon="@Icons.Material.Filled.Search"
+                      OnAdornmentClick="@Lookup" />
+
+        <MudButton Class="mt-4"
+                   Variant="Variant.Filled"
+                   Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Search"
+                   Disabled="@(isSearching || string.IsNullOrWhiteSpace(lookupValue))"
+                   OnClick="@Lookup">
+            @(isSearching ? "Searching…" : "Open shipment")
+        </MudButton>
+
+        @if (isSearching)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-4" />
+        }
+    </MudPaper>
+
+    @if (message is not null)
+    {
+        <MudAlert Severity="@messageSeverity" Class="mb-4">@message</MudAlert>
+    }
+
+    @if (results.Count > 1)
+    {
+        @* A tracking number can legitimately cover several orders, and an order ships
+           repeatedly. Both cases land here: show them and let the user pick. *@
+        <MudText Typo="Typo.subtitle1" Class="mb-2">
+            @results.Count shipments matched — choose one
+        </MudText>
+
+        <MudTable Items="@results" Dense="true" Hover="true" Elevation="1"
+                  OnRowClick="@((TableRowClickEventArgs<ShipmentEvent> e) => SelectRow(e.Item))"
+                  RowClass="cursor-pointer">
+            <HeaderContent>
+                <MudTh>Ship date</MudTh>
+                <MudTh>Site</MudTh>
+                @* "Customer order", not "Order" — it sits two columns from Customer PO
+                   and the two numbers are easy to mistake for one another. *@
+                <MudTh>Customer order</MudTh>
+                <MudTh>Customer</MudTh>
+                <MudTh>Ship-to</MudTh>
+                <MudTh>Customer PO</MudTh>
+                <MudTh>Packages</MudTh>
+            </HeaderContent>
+            <RowTemplate Context="row">
+                <MudTd DataLabel="Ship date">@row.ShipDate.ToString("yyyy-MM-dd")</MudTd>
+                <MudTd DataLabel="Site">@row.SiteRef</MudTd>
+                <MudTd DataLabel="Customer order">@row.OrderNumber</MudTd>
+                <MudTd DataLabel="Customer">
+                    @if (row.CustomerUnresolved)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">unresolved</MudChip>
+                    }
+                    else
+                    {
+                        @row.CustNum
+                    }
+                </MudTd>
+                <MudTd DataLabel="Ship-to">@row.CustSeq</MudTd>
+                <MudTd DataLabel="Customer PO">@row.CustPo</MudTd>
+                <MudTd DataLabel="Packages">@row.Packages.Count</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+
+    @if (selected is not null)
+    {
+        <MudPaper Class="pa-6" Elevation="1">
+            <div class="d-flex align-center mb-4">
+                <MudText Typo="Typo.h6">
+                    @selected.SiteRef / @selected.OrderNumber
+                    &nbsp;·&nbsp;
+                    @selected.ShipDate.ToString("d MMMM yyyy")
+                </MudText>
+                @if (packet is not null)
+                {
+                    <MudChip T="string" Class="ml-3" Size="Size.Small" Color="Color.Primary">
+                        Packet @packet.Id
+                    </MudChip>
+
+                    @* Two chips, because the two answer different questions: are the
+                       documents collected, and has the mail gone out. A packet can be
+                       complete and unsent, or sent and since made incomplete. *@
+                    <MudTooltip Text="@DocumentStatusHint(packet.DocumentStatus)">
+                        <MudChip T="string" Size="Size.Small"
+                                 Color="@DocumentStatusColour(packet.DocumentStatus)">
+                            @DocumentStatusLabel(packet.DocumentStatus)
+                        </MudChip>
+                    </MudTooltip>
+
+                    <MudTooltip Text="Whether the completed package has been sent to the customer">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                 Color="@TransmissionStatusColour(packet.TransmissionStatus)">
+                            @TransmissionStatusLabel(packet.TransmissionStatus)
+                        </MudChip>
+                    </MudTooltip>
+                }
+                @if (results.Count > 1)
+                {
+                    <MudSpacer />
+                    <MudButton Variant="Variant.Text" OnClick="@(() => selected = null)">
+                        Back to matches
+                    </MudButton>
+                }
+            </div>
+
+            @if (selected.CustomerUnresolved)
+            {
+                @* Without a customer there are no document requirements and no
+                   recipients, so this is an actionable condition rather than a blank. *@
+                <MudAlert Severity="Severity.Warning" Class="mb-4">
+                    This shipment did not resolve to a customer order, so its document
+                    requirements cannot be determined. Check the order in Syteline.
+                </MudAlert>
+            }
+
+            @*
+                Five tiles at md="4", so they lay out three-then-two rather than being
+                squeezed to md="2" — at that width a long order number wraps mid-value.
+
+                The order number is read first and sits beside the Customer PO because
+                those are the two numbers a technician is asked for on the phone, and
+                they are easy to confuse. It is also in the heading above; this is a
+                second, labelled reading of it, not a move.
+            *@
+            <MudGrid>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudText Typo="Typo.caption">Customer order number</MudText>
+                    <MudText Typo="Typo.body1">@selected.OrderNumber</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudText Typo="Typo.caption">Customer PO</MudText>
+                    <MudText Typo="Typo.body1">@(string.IsNullOrWhiteSpace(selected.CustPo) ? "—" : selected.CustPo)</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudText Typo="Typo.caption">Customer</MudText>
+                    <MudText Typo="Typo.body1">@(selected.CustNum ?? "—")</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudText Typo="Typo.caption">Ship-to</MudText>
+                    <MudText Typo="Typo.body1">@(selected.CustSeq?.ToString() ?? "—")</MudText>
+                    @* The number identifies the ship-to; the name and address say which
+                       of a customer's sites it actually is. Read from the packet rather
+                       than the lookup, so a historical transaction shows where it went
+                       at the time rather than where the customer is now. *@
+                    @if (!string.IsNullOrWhiteSpace(packet?.CustNameSnapshot))
+                    {
+                        <MudText Typo="Typo.body2">@packet.CustNameSnapshot</MudText>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(packet?.ShipToAddressSnapshot))
+                    {
+                        <MudText Typo="Typo.caption" Style="white-space:pre-line;">@packet.ShipToAddressSnapshot</MudText>
+                    }
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudText Typo="Typo.caption">Order status</MudText>
+                    <MudText Typo="Typo.body1">@(string.IsNullOrWhiteSpace(selected.OrderStatus) ? "—" : selected.OrderStatus)</MudText>
+                </MudItem>
+            </MudGrid>
+
+            <MudDivider Class="my-4" />
+
+            <MudText Typo="Typo.subtitle2" Class="mb-2">
+                Tracking numbers (@selected.Packages.Count)
+            </MudText>
+
+            @if (selected.Packages.Count == 0)
+            {
+                <MudText Typo="Typo.body2">
+                    No usable tracking number is recorded for this shipment. It was found by
+                    order number.
+                </MudText>
+            }
+            else
+            {
+                @* Carrier name rather than the ship-via code, and the shipment sequence
+                   where the ERP recorded one. A packet can span several shipments, so the
+                   number belongs on the package rather than on the packet. *@
+                @foreach (ShipmentPackage package in selected.Packages)
+                {
+                    <MudChip T="string" Size="Size.Small" Color="Color.Default" Class="mr-2 mb-2">
+                        @package.TrackingNumber
+                        @if (carriers.TryGetValue(package.ShipCode ?? "", out string? carrier))
+                        {
+                            <span> · @carrier</span>
+                        }
+                        @if (package.ShipmentNumber is int shipmentNumber)
+                        {
+                            <span> · shipment @selected.OrderNumber-@shipmentNumber</span>
+                        }
+                    </MudChip>
+                }
+            }
+
+            <MudDivider Class="my-4" />
+
+            <DocumentChecklist Checklist="@checklist"
+                               PacketId="@packet?.Id"
+                               CustomerLabel="@($"{selected.CustNum} / ship-to {selected.CustSeq} at {selected.SiteRef}")"
+                               Changed="@RefreshChecklist" />
+
+            @if (packet is not null && checklist is not null && !checklist.ConfigurationMissing)
+            {
+                <MudDivider Class="my-4" />
+
+                @* Passing the checklist so the panel re-plans after every upload; it is
+                   the checklist that decides what would be sent. *@
+                <DistributionPanel PacketId="@packet.Id"
+                                   Checklist="@checklist"
+                                   Changed="@RefreshPacket" />
+            }
+
+            @if (packet is not null)
+            {
+                <MudDivider Class="my-4" />
+
+                @* Shown even when configuration is missing - the history is how you find
+                   out the packet was opened at all. Version is the checklist reference,
+                   which the parent replaces after every change that writes an event. *@
+                <TransactionHistory PacketId="@packet.Id" Version="@historyVersion" />
+            }
+        </MudPaper>
+    }
+
+</MudContainer>
+
+@code {
+    /// <summary>Set only when arriving from /shipment/{id}.</summary>
+    [Parameter] public int? PacketId { get; set; }
+
+    private string? lookupValue;
+    private bool isSearching;
+    private string? message;
+    private Severity messageSeverity = Severity.Info;
+
+    private IReadOnlyList<ShipmentEvent> results = [];
+    private ShipmentEvent? selected;
+    private ShipmentPacket? packet;
+    private Checklist? checklist;
+
+    /// <summary>
+    /// Replaced whenever something happens that writes an audit event, which is what
+    /// tells the history panel to reload. A plain object because its identity is the
+    /// signal - nothing reads its value.
+    /// </summary>
+    private object historyVersion = new();
+
+    /// <summary>
+    /// Ship code to carrier name for the packages on screen. Resolved once per selection
+    /// rather than per render — the lookup is cached, but a Razor expression that awaits
+    /// cannot be written inline anyway.
+    /// </summary>
+    private Dictionary<string, string> carriers = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task LoadCarriersAsync(ShipmentEvent shipment)
+    {
+        carriers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string code in shipment.Packages
+                     .Select(p => p.ShipCode)
+                     .Where(c => !string.IsNullOrWhiteSpace(c))
+                     .Select(c => c!.Trim())
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string? described = await Carriers.DescribeAsync(code);
+
+            if (described is not null)
+            {
+                carriers[code] = described;
+            }
+        }
+    }
+
+    private static Color DocumentStatusColour(string status) => status switch
+    {
+        DocumentStatus.Green => Color.Success,
+        DocumentStatus.Red => Color.Error,
+        _ => Color.Warning
+    };
+
+    /// <summary>
+    /// The colour is the status, so the chip says what it means rather than repeating
+    /// the word. "Red" on a red chip tells a technician nothing they cannot see.
+    /// </summary>
+    private static string DocumentStatusLabel(string status) => status switch
+    {
+        DocumentStatus.Green => "Documents complete",
+        DocumentStatus.Red => "Blocked",
+        _ => "Collecting documents"
+    };
+
+    private static string DocumentStatusHint(string status) => status switch
+    {
+        DocumentStatus.Green => "Every required document is present; the packet can be sent",
+        DocumentStatus.Red => "Customer Service needs to act: no configuration, nothing "
+                            + "configured as required, or a required document with no recipient",
+        _ => "Documents are still to be uploaded"
+    };
+
+    private static Color TransmissionStatusColour(string status) => status switch
+    {
+        TransmissionStatus.Sent => Color.Success,
+        TransmissionStatus.Failed => Color.Error,
+        TransmissionStatus.PartiallySent => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string TransmissionStatusLabel(string status) => status switch
+    {
+        TransmissionStatus.Sent => "Sent",
+        TransmissionStatus.Failed => "Send failed",
+        TransmissionStatus.PartiallySent => "Partly sent",
+        _ => "Not sent"
+    };
+
+    private int? openedPacketId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (PacketId is null || PacketId == openedPacketId)
+        {
+            return;
+        }
+
+        openedPacketId = PacketId;
+        await OpenByIdAsync(PacketId.Value);
+    }
+
+    /// <summary>
+    /// Opens a packet already known to Hermes, reading only its own snapshot.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="ShipmentEvent"/> is rebuilt from the packet so the rest of the screen
+    /// works unchanged. That is not a fudge: the packet IS the snapshot of the shipment
+    /// event, taken when it was first opened, and it is the right thing to show for a
+    /// historical transaction even if Syteline has since moved on.
+    /// </remarks>
+    private async Task OpenByIdAsync(int packetId)
+    {
+        message = null;
+        results = [];
+        selected = null;
+        checklist = null;
+
+        try
+        {
+            packet = await Packets.FindAsync(packetId);
+
+            if (packet is null)
+            {
+                message = $"There is no Hermes transaction {packetId}.";
+                messageSeverity = Severity.Warning;
+                return;
+            }
+
+            selected = new ShipmentEvent
+            {
+                SiteRef = packet.SiteRef,
+                OrderNumber = packet.OrderNumber,
+                ShipDate = packet.ShipDate,
+                CustNum = string.IsNullOrWhiteSpace(packet.CustNumSnapshot) ? null : packet.CustNumSnapshot,
+                CustSeq = packet.CustSeqSnapshot,
+                CustPo = packet.CustPoSnapshot,
+                OrderStatus = packet.OrderStatusSnapshot,
+                Packages = packet.TrackingNumbers
+                    // The shipment number is carried through too, or a packet reached
+                    // from a search result would show less than the same packet reached
+                    // by looking its order number up.
+                    .Select(t => new ShipmentPackage(
+                        t.TrackingNumber, t.ShipCode, t.ShipDate, t.ShipmentNumber))
+                    .ToList()
+            };
+
+            await LoadCarriersAsync(selected);
+            checklist = await Checklists.BuildAsync(packet);
+            historyVersion = new object();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not open packet {PacketId} directly.", packetId);
+            message = "That transaction could not be opened. The error has been logged.";
+            messageSeverity = Severity.Error;
+        }
+    }
+
+    private async Task OnKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await Lookup();
+        }
+    }
+
+    private async Task SelectRow(ShipmentEvent? shipment)
+    {
+        if (shipment is not null)
+        {
+            await Select(shipment);
+        }
+    }
+
+    /// <summary>
+    /// Opening a shipment creates its Hermes packet if nobody has opened it before. This
+    /// is the point the transaction starts existing.
+    /// </summary>
+    private async Task Select(ShipmentEvent shipment)
+    {
+        selected = shipment;
+        packet = null;
+        checklist = null;
+
+        try
+        {
+            await LoadCarriersAsync(shipment);
+            packet = await Packets.OpenAsync(shipment, await CurrentUserAsync());
+            checklist = await Checklists.BuildAsync(packet);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not open a packet for {Site}/{Order} on {ShipDate}.",
+                shipment.SiteRef, shipment.OrderNumber, shipment.ShipDate);
+
+            message = "The shipment was found, but its Hermes packet could not be opened. "
+                    + "The error has been logged.";
+            messageSeverity = Severity.Error;
+        }
+    }
+
+    /// <summary>
+    /// Reloads the packet after a send, so the status chip in the heading catches up with
+    /// what distribution wrote.
+    /// </summary>
+    private async Task RefreshPacket()
+    {
+        if (packet is null)
+        {
+            return;
+        }
+
+        historyVersion = new object();
+
+        try
+        {
+            packet = await Packets.FindAsync(packet.Id) ?? packet;
+        }
+        catch (Exception ex)
+        {
+            // The send itself already reported its own outcome; a stale status chip is
+            // not worth a second error message.
+            Logger.LogError(ex, "Could not reload packet {PacketId} after a send.", packet.Id);
+        }
+    }
+
+    /// <summary>Rebuilds the checklist after an upload or removal changes what is supplied.</summary>
+    private async Task RefreshChecklist()
+    {
+        if (packet is null)
+        {
+            return;
+        }
+
+        historyVersion = new object();
+
+        try
+        {
+            // Reloaded too: an upload can move the packet between Yellow and Green, and
+            // the chip in the heading would otherwise lag a change the user just made.
+            packet = await Packets.FindAsync(packet.Id) ?? packet;
+            checklist = await Checklists.BuildAsync(packet);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not rebuild the checklist for packet {PacketId}.", packet.Id);
+        }
+    }
+
+    private async Task<string> CurrentUserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        // Kestrel supplies no Windows identity locally; under IIS this is the real
+        // account. Never store an empty CreatedBy - the column is NOT NULL and the
+        // audit trail depends on it.
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+
+    private async Task Lookup()
+    {
+        string? entered = lookupValue?.Trim();
+        if (string.IsNullOrWhiteSpace(entered) || isSearching)
+        {
+            return;
+        }
+
+        isSearching = true;
+        message = null;
+        results = [];
+        selected = null;
+        packet = null;
+
+        try
+        {
+            // Try the tracking number first, since that is what the technician has in
+            // hand. Fall back to the order number: roughly one shipment in thirty-five
+            // has no usable tracking number recorded, and placeholders like "COL" or
+            // "N/A" are rejected outright rather than matched.
+            IReadOnlyList<ShipmentEvent> found = [];
+
+            if (ShipmentHeaderRow.IsUsableTrackingNumber(entered))
+            {
+                found = await Reader.FindByTrackingNumberAsync(entered);
+            }
+
+            if (found.Count == 0)
+            {
+                found = await Reader.FindByOrderNumberAsync(entered);
+            }
+
+            results = found;
+
+            if (results.Count == 0)
+            {
+                message = $"No shipment found for '{entered}'. Check the number, or try the "
+                        + "customer order number instead.";
+                messageSeverity = Severity.Info;
+            }
+            else if (results.Count == 1)
+            {
+                // One match opens straight away; several make the user choose.
+                await Select(results[0]);
+            }
+            else
+            {
+                message = null;
+            }
+        }
+        catch (SytelineIdoException ex)
+        {
+            // Surface the cause: a bad credential or an unreachable service should not
+            // look like "shipment not found".
+            Logger.LogError(ex, "Syteline lookup failed for '{Entered}'.", entered);
+            message = $"Syteline could not be read: {ex.Message}";
+            messageSeverity = Severity.Error;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Unexpected failure looking up '{Entered}'.", entered);
+            message = "Something went wrong reading the shipment. The error has been logged.";
+            messageSeverity = Severity.Error;
+        }
+        finally
+        {
+            isSearching = false;
+        }
+    }
+}

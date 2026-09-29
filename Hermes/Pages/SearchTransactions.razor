@@ -1,0 +1,364 @@
+@page "/transactions"
+@attribute [Authorize(Policy = "User")]
+
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+
+@inject ITransactionSearchService Search
+@inject ICustomerConfigService Config
+@inject NavigationManager Navigation
+@inject ILogger<SearchTransactions> Logger
+
+<PageTitle>Search transactions — Hermes</PageTitle>
+
+@*
+    SRS R13. Searches Hermes only - no Syteline call - so results open instantly and a
+    shipment stays findable when Syteline is unavailable. Find a Shipment is still the
+    way in for a packet that has never been opened; this is for the ones that have.
+*@
+
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-6">
+
+    <MudText Typo="Typo.h5" Class="mb-2">Search transactions</MudText>
+    <MudText Typo="Typo.body2" Class="mb-4">
+        Every shipment that has been opened in Hermes. Leave a field blank to ignore it.
+        To open a shipment nobody has touched yet, use Find a Shipment.
+    </MudText>
+
+    <MudPaper Class="pa-6 mb-4" Elevation="1">
+        <MudGrid>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="hermesNumber" Label="Hermes number" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="trackingNumber" Label="Tracking number" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="orderNumber" Label="Order number" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="siteRef" Label="Site" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="custNum" Label="Customer number" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="customerName" Label="Customer name" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudTextField @bind-Value="custSeq" Label="Ship-to" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="int?" @bind-Value="documentTypeId" Label="Holds document"
+                           Variant="Variant.Outlined" Clearable="true">
+                    @foreach (ConfigRow type in documentTypes)
+                    {
+                        <MudSelectItem T="int?" Value="@type.DocumentTypeId">@type.Code — @type.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+
+            <MudItem xs="12" sm="6" md="3">
+                <MudDatePicker @bind-Date="shipDateFrom" Label="Ship date from"
+                               Variant="Variant.Outlined" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudDatePicker @bind-Date="shipDateTo" Label="Ship date to"
+                               Variant="Variant.Outlined" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="string" @bind-Value="documentStatus" Label="Document status"
+                           Variant="Variant.Outlined" Clearable="true">
+                    <MudSelectItem T="string" Value="@DocumentStatus.Green">Documents complete</MudSelectItem>
+                    <MudSelectItem T="string" Value="@DocumentStatus.Yellow">Collecting documents</MudSelectItem>
+                    <MudSelectItem T="string" Value="@DocumentStatus.Red">Blocked</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="string" @bind-Value="transmissionStatus" Label="Transmission status"
+                           Variant="Variant.Outlined" Clearable="true">
+                    <MudSelectItem T="string" Value="@TransmissionStatus.NotSent">Not sent</MudSelectItem>
+                    <MudSelectItem T="string" Value="@TransmissionStatus.Sent">Sent</MudSelectItem>
+                    <MudSelectItem T="string" Value="@TransmissionStatus.PartiallySent">Partly sent</MudSelectItem>
+                    <MudSelectItem T="string" Value="@TransmissionStatus.Failed">Send failed</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        <div class="d-flex flex-wrap align-center mt-4" style="gap:10px;">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Search"
+                       Disabled="@searching" OnClick="@RunSearch">
+                @(searching ? "Searching…" : "Search")
+            </MudButton>
+
+            <MudButton Variant="Variant.Text" Disabled="@searching" OnClick="@Clear">
+                Clear
+            </MudButton>
+
+            <MudSpacer />
+
+            @* The two questions the dashboard will answer, available before it exists.
+               Both are one click because they are the ones asked every day. *@
+            <MudButton Variant="Variant.Outlined" Size="Size.Small"
+                       StartIcon="@Icons.Material.Filled.MarkEmailUnread"
+                       Disabled="@searching" OnClick="@(() => Preset(DocumentStatus.Green, TransmissionStatus.NotSent))">
+                Complete but not sent
+            </MudButton>
+
+            <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Error"
+                       StartIcon="@Icons.Material.Filled.ReportProblem"
+                       Disabled="@searching" OnClick="@(() => Preset(DocumentStatus.Red, null))">
+                Blocked
+            </MudButton>
+        </div>
+
+        @if (searching)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-4" />
+        }
+    </MudPaper>
+
+    @if (result is not null)
+    {
+        <div class="d-flex flex-wrap align-center mb-2" style="gap:12px;">
+            <MudText Typo="Typo.subtitle1">
+                @result.TotalMatches transaction@(result.TotalMatches == 1 ? "" : "s")
+            </MudText>
+            @if (result.WasCapped)
+            {
+                @* Say what is being hidden. A silently truncated list reads as a
+                   complete answer and sends someone looking in the wrong place. *@
+                <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Warning">
+                    showing the @result.Rows.Count most recent — narrow the search to see the rest
+                </MudChip>
+            }
+        </div>
+
+        @if (result.Rows.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info">
+                No transaction matches. A shipment that nobody has opened in Hermes yet will
+                not appear here — look it up on Find a Shipment first.
+            </MudAlert>
+        }
+        else
+        {
+            <MudTable Items="@result.Rows" Dense="true" Hover="true" Elevation="1"
+                      T="TransactionSearchRow" RowClass="cursor-pointer"
+                      OnRowClick="@((TableRowClickEventArgs<TransactionSearchRow> e) => Open(e.Item))">
+                <HeaderContent>
+                    <MudTh>Documents</MudTh>
+                    <MudTh>Transmission</MudTh>
+                    <MudTh>Hermes no.</MudTh>
+                    <MudTh>Order</MudTh>
+                    <MudTh>Customer</MudTh>
+                    <MudTh>Ship-to</MudTh>
+                    <MudTh>Site</MudTh>
+                    <MudTh>Ship date</MudTh>
+                    <MudTh>Tracking</MudTh>
+                    <MudTh>Documents</MudTh>
+                    <MudTh>Last activity</MudTh>
+                </HeaderContent>
+                <RowTemplate Context="row">
+                    <MudTd DataLabel="Documents">
+                        <MudChip T="string" Class="ma-0" Size="Size.Small"
+                                 Color="@DocumentStatusColour(row.DocumentStatus)">
+                            @DocumentStatusLabel(row.DocumentStatus)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Transmission">
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Variant="Variant.Outlined"
+                                 Color="@TransmissionStatusColour(row.TransmissionStatus)">
+                            @TransmissionStatusLabel(row.TransmissionStatus)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Hermes no.">@row.PacketId</MudTd>
+                    <MudTd DataLabel="Order">
+                        <MudText Typo="Typo.body2">@row.OrderNumber</MudText>
+                        @if (!string.IsNullOrWhiteSpace(row.CustPo))
+                        {
+                            <MudText Typo="Typo.caption">PO @row.CustPo</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Customer">
+                        <MudText Typo="Typo.body2">@(string.IsNullOrWhiteSpace(row.CustNum) ? "—" : row.CustNum)</MudText>
+                        @if (!string.IsNullOrWhiteSpace(row.CustomerName))
+                        {
+                            <MudText Typo="Typo.caption">@row.CustomerName</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Ship-to">@row.CustSeq</MudTd>
+                    <MudTd DataLabel="Site">@row.SiteRef</MudTd>
+                    <MudTd DataLabel="Ship date">@row.ShipDate.ToString("yyyy-MM-dd")</MudTd>
+                    <MudTd DataLabel="Tracking">
+                        @foreach (string tracking in row.TrackingNumbers.Take(2))
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">@tracking</MudText>
+                        }
+                        @if (row.TrackingNumbers.Count > 2)
+                        {
+                            <MudText Typo="Typo.caption">+@(row.TrackingNumbers.Count - 2) more</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Documents supplied">@row.Completion</MudTd>
+                    <MudTd DataLabel="Last activity" Style="white-space:nowrap">
+                        <MudText Typo="Typo.caption">
+                            @row.LastActivity.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                        </MudText>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    }
+
+</MudContainer>
+
+@code {
+    private string? hermesNumber;
+    private string? trackingNumber;
+    private string? orderNumber;
+    private string? siteRef;
+    private string? custNum;
+    private string? customerName;
+    private string? custSeq;
+    private int? documentTypeId;
+    private DateTime? shipDateFrom;
+    private DateTime? shipDateTo;
+    private string? documentStatus;
+    private string? transmissionStatus;
+
+    private IReadOnlyList<ConfigRow> documentTypes = [];
+    private TransactionSearchResult? result;
+    private bool searching;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            // Borrowed from the configuration screen: it already returns the catalogue
+            // with its codes and names, which is all the dropdown needs.
+            documentTypes = await Config.LoadAsync(new ConfigScope("", null, null));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load the document catalogue for the search filters.");
+        }
+
+        // Land on something useful rather than an empty page. Everything, newest first,
+        // is what a technician wants to see nine times out of ten.
+        await RunSearch();
+    }
+
+    private async Task OnKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await RunSearch();
+        }
+    }
+
+    private async Task Preset(string? documents, string? transmission)
+    {
+        ClearFields();
+        documentStatus = documents;
+        transmissionStatus = transmission;
+        await RunSearch();
+    }
+
+    private async Task Clear()
+    {
+        ClearFields();
+        await RunSearch();
+    }
+
+    private void ClearFields()
+    {
+        hermesNumber = trackingNumber = orderNumber = siteRef = null;
+        custNum = customerName = custSeq = null;
+        documentTypeId = null;
+        shipDateFrom = shipDateTo = null;
+        documentStatus = transmissionStatus = null;
+    }
+
+    private async Task RunSearch()
+    {
+        if (searching)
+        {
+            return;
+        }
+
+        searching = true;
+
+        try
+        {
+            result = await Search.SearchAsync(new TransactionSearchCriteria
+            {
+                // A non-numeric Hermes number filters nothing rather than erroring - the
+                // field is free text and half-typed input is normal.
+                HermesNumber = int.TryParse(hermesNumber, out int id) ? id : null,
+                CustSeq = int.TryParse(custSeq, out int seq) ? seq : null,
+                CustNum = custNum,
+                CustomerName = customerName,
+                OrderNumber = orderNumber,
+                SiteRef = siteRef,
+                TrackingNumber = trackingNumber,
+                ShipDateFrom = shipDateFrom is null ? null : DateOnly.FromDateTime(shipDateFrom.Value),
+                ShipDateTo = shipDateTo is null ? null : DateOnly.FromDateTime(shipDateTo.Value),
+                DocumentTypeId = documentTypeId,
+                DocumentStatus = documentStatus,
+                TransmissionStatus = transmissionStatus
+            });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Transaction search failed.");
+            result = new TransactionSearchResult { Rows = [], TotalMatches = 0 };
+        }
+        finally
+        {
+            searching = false;
+        }
+    }
+
+    private void Open(TransactionSearchRow row) =>
+        Navigation.NavigateTo($"/shipment/{row.PacketId}");
+
+    private static Color DocumentStatusColour(string status) => status switch
+    {
+        DocumentStatus.Green => Color.Success,
+        DocumentStatus.Red => Color.Error,
+        _ => Color.Warning
+    };
+
+    private static string DocumentStatusLabel(string status) => status switch
+    {
+        DocumentStatus.Green => "Complete",
+        DocumentStatus.Red => "Blocked",
+        _ => "Collecting"
+    };
+
+    private static Color TransmissionStatusColour(string status) => status switch
+    {
+        TransmissionStatus.Sent => Color.Success,
+        TransmissionStatus.Failed => Color.Error,
+        TransmissionStatus.PartiallySent => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string TransmissionStatusLabel(string status) => status switch
+    {
+        TransmissionStatus.Sent => "Sent",
+        TransmissionStatus.Failed => "Send failed",
+        TransmissionStatus.PartiallySent => "Partly sent",
+        _ => "Not sent"
+    };
+}
