@@ -1,0 +1,418 @@
+@page "/dashboard"
+@attribute [Authorize(Policy = "User")]
+
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+
+@inject ITransactionSearchService Search
+@inject NavigationManager Navigation
+@inject ILogger<Dashboard> Logger
+
+<PageTitle>Dashboard — Hermes</PageTitle>
+
+@*
+    SRS R14. Operational monitoring: which shipments are finished, which are stuck, and
+    which are finished but have not gone out.
+
+    The KPIs and the grid are produced from one set of criteria, so they always describe
+    the same population. Clicking a KPI narrows the grid to it, which is how the SRS's
+    "identify transactions requiring follow-up" is satisfied without a second screen.
+*@
+
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-6">
+
+    <div class="d-flex flex-wrap align-center mb-4" style="gap:12px;">
+        <MudText Typo="Typo.h5">Dashboard</MudText>
+        <MudSpacer />
+        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@loading" OnClick="@Reload">
+            Refresh
+        </MudButton>
+    </div>
+
+    <MudPaper Class="pa-4 mb-4" Elevation="1">
+        <MudGrid>
+            <MudItem xs="12" sm="6" md="2">
+                <MudTextField @bind-Value="siteRef" Label="Site" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="2">
+                <MudTextField @bind-Value="custNum" Label="Customer" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="2">
+                <MudTextField @bind-Value="trackingNumber" Label="Tracking number" Variant="Variant.Outlined"
+                              Immediate="true" OnKeyUp="@OnKeyUp" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudDatePicker @bind-Date="shipDateFrom" Label="Ship date from"
+                               Variant="Variant.Outlined" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudDatePicker @bind-Date="shipDateTo" Label="Ship date to"
+                               Variant="Variant.Outlined" Clearable="true" />
+            </MudItem>
+        </MudGrid>
+
+        <div class="d-flex flex-wrap align-center mt-3" style="gap:10px;">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Search"
+                       Disabled="@loading" OnClick="@Reload">
+                Apply
+            </MudButton>
+            <MudButton Variant="Variant.Text" Disabled="@loading" OnClick="@ClearAll">Clear</MudButton>
+
+            @if (focus is not null)
+            {
+                <MudChip T="string" Class="ma-0" Color="Color.Primary"
+                         OnClose="@(() => SetFocus(null))">
+                    @FocusLabel(focus)
+                </MudChip>
+            }
+
+            <MudSpacer />
+            <MudText Typo="Typo.caption">
+                @(shipDateFrom is null && shipDateTo is null
+                    ? "Showing all ship dates."
+                    : "Filtered by ship date — clear the dates to see everything.")
+            </MudText>
+        </div>
+
+        @if (loading)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-3" />
+        }
+    </MudPaper>
+
+    @if (summary is not null)
+    {
+        <MudText Typo="Typo.subtitle2" Class="mb-2">Document packages</MudText>
+        <MudGrid Class="mb-4">
+            @Kpi("Total transactions", summary.Total, Color.Default, null)
+            @Kpi("Complete", summary.Complete, Color.Success, Focus.Complete)
+            @Kpi("Collecting documents", summary.Collecting, Color.Warning, Focus.Collecting)
+            @Kpi("Blocked", summary.Blocked, Color.Error, Focus.Blocked)
+        </MudGrid>
+
+        <MudText Typo="Typo.subtitle2" Class="mb-2">Distribution</MudText>
+        <MudGrid Class="mb-4">
+            @Kpi("Ready to send", summary.ReadyToSend, Color.Info, Focus.ReadyToSend)
+            @Kpi("Sent", summary.Sent, Color.Success, Focus.Sent)
+            @Kpi("Not sent", summary.NotSent, Color.Default, Focus.NotSent)
+            @Kpi("Partly sent", summary.PartlySent, Color.Warning, Focus.PartlySent)
+            @Kpi("Send failed", summary.Failed, Color.Error, Focus.Failed)
+        </MudGrid>
+    }
+
+    @if (result is not null)
+    {
+        <div class="d-flex flex-wrap align-center mb-2" style="gap:12px;">
+            <MudText Typo="Typo.subtitle1">
+                @result.TotalMatches transaction@(result.TotalMatches == 1 ? "" : "s")
+                @(focus is null ? "" : $"— {FocusLabel(focus)}")
+            </MudText>
+            @if (result.WasCapped)
+            {
+                <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Warning">
+                    showing the @result.Rows.Count most recent — narrow the filters to see the rest
+                </MudChip>
+            }
+        </div>
+
+        @if (result.Rows.Count == 0)
+        {
+            @* Naming the date filter specifically. An empty dashboard on a default
+               range looks broken otherwise, and the first thing to try is invisible. *@
+            <MudAlert Severity="Severity.Info">
+                Nothing matches these filters.
+                @if (shipDateFrom is not null || shipDateTo is not null)
+                {
+                    <text>
+                        The ship-date range is limiting this — it defaults to the last
+                        @DefaultMonths months. Clear it to include older shipments.
+                    </text>
+                }
+            </MudAlert>
+        }
+        else
+        {
+            <MudTable Items="@result.Rows" Dense="true" Hover="true" Elevation="1"
+                      T="TransactionSearchRow" RowClass="cursor-pointer"
+                      OnRowClick="@((TableRowClickEventArgs<TransactionSearchRow> e) => Open(e.Item))">
+                <HeaderContent>
+                    <MudTh>Documents</MudTh>
+                    <MudTh>Transmission</MudTh>
+                    <MudTh>Hermes no.</MudTh>
+                    <MudTh>Tracking</MudTh>
+                    <MudTh>Customer</MudTh>
+                    <MudTh>Ship-to</MudTh>
+                    <MudTh>Order</MudTh>
+                    <MudTh>Site</MudTh>
+                    <MudTh>Ship date</MudTh>
+                    <MudTh>Supplied</MudTh>
+                    <MudTh>Last updated</MudTh>
+                </HeaderContent>
+                <RowTemplate Context="row">
+                    <MudTd DataLabel="Documents">
+                        <MudChip T="string" Class="ma-0" Size="Size.Small"
+                                 Color="@DocumentStatusColour(row.DocumentStatus)">
+                            @DocumentStatusLabel(row.DocumentStatus)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Transmission">
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Variant="Variant.Outlined"
+                                 Color="@TransmissionStatusColour(row.TransmissionStatus)">
+                            @TransmissionStatusLabel(row.TransmissionStatus)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="Hermes no.">@row.PacketId</MudTd>
+                    <MudTd DataLabel="Tracking">
+                        @foreach (string tracking in row.TrackingNumbers.Take(2))
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">@tracking</MudText>
+                        }
+                        @if (row.TrackingNumbers.Count > 2)
+                        {
+                            <MudText Typo="Typo.caption">+@(row.TrackingNumbers.Count - 2) more</MudText>
+                        }
+                        @if (row.TrackingNumbers.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption">—</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Customer">
+                        <MudText Typo="Typo.body2">@(string.IsNullOrWhiteSpace(row.CustNum) ? "—" : row.CustNum)</MudText>
+                        @if (!string.IsNullOrWhiteSpace(row.CustomerName))
+                        {
+                            <MudText Typo="Typo.caption">@row.CustomerName</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Ship-to">@row.CustSeq</MudTd>
+                    <MudTd DataLabel="Order">
+                        <MudText Typo="Typo.body2">@row.OrderNumber</MudText>
+                        @if (!string.IsNullOrWhiteSpace(row.CustPo))
+                        {
+                            <MudText Typo="Typo.caption">PO @row.CustPo</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="Site">@row.SiteRef</MudTd>
+                    <MudTd DataLabel="Ship date">@row.ShipDate.ToString("yyyy-MM-dd")</MudTd>
+                    <MudTd DataLabel="Supplied">@row.Completion</MudTd>
+                    <MudTd DataLabel="Last updated" Style="white-space:nowrap">
+                        <MudText Typo="Typo.caption">
+                            @row.LastActivity.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                        </MudText>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    }
+
+</MudContainer>
+
+@code {
+    /// <summary>Which KPI the grid is narrowed to, if any.</summary>
+    private enum Focus
+    {
+        Complete, Collecting, Blocked,
+        ReadyToSend, Sent, NotSent, PartlySent, Failed
+    }
+
+    private string? siteRef;
+    private string? custNum;
+    private string? trackingNumber;
+    private DateTime? shipDateFrom;
+    private DateTime? shipDateTo;
+
+    private Focus? focus;
+    private TransactionSummary? summary;
+    private TransactionSearchResult? result;
+    private bool loading;
+
+    /// <summary>
+    /// How far back the dashboard looks before anyone touches the filters.
+    /// </summary>
+    /// <remarks>
+    /// The SRS leaves the default range TBD. Twelve months covers a full year of
+    /// seasonality and any shipment still plausibly in dispute, while keeping the grid
+    /// from growing without bound as the application ages. Anything older is still
+    /// findable - clear the dates here, or use Transactions, which applies no default.
+    /// </remarks>
+    private const int DefaultMonths = 12;
+
+    protected override Task OnInitializedAsync()
+    {
+        shipDateFrom = DateTime.Today.AddMonths(-DefaultMonths);
+        return Reload();
+    }
+
+    private async Task OnKeyUp(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await Reload();
+        }
+    }
+
+    private async Task SetFocus(Focus? next)
+    {
+        focus = next;
+        await Reload();
+    }
+
+    private async Task ClearAll()
+    {
+        siteRef = custNum = trackingNumber = null;
+        shipDateFrom = shipDateTo = null;
+        focus = null;
+        await Reload();
+    }
+
+    private async Task Reload()
+    {
+        if (loading)
+        {
+            return;
+        }
+
+        loading = true;
+
+        try
+        {
+            // The KPIs are always counted over the FILTERS ONLY. If the focus narrowed
+            // them too, clicking "Blocked" would leave every other figure at zero and
+            // there would be no way back to the whole picture.
+            TransactionSearchCriteria filters = Filters();
+
+            summary = await Search.SummariseAsync(filters);
+            result = await Search.SearchAsync(WithFocus(filters));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load the dashboard.");
+            summary = null;
+            result = new TransactionSearchResult { Rows = [], TotalMatches = 0 };
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private TransactionSearchCriteria Filters() => new()
+    {
+        SiteRef = siteRef,
+        CustNum = custNum,
+        TrackingNumber = trackingNumber,
+        ShipDateFrom = shipDateFrom is null ? null : DateOnly.FromDateTime(shipDateFrom.Value),
+        ShipDateTo = shipDateTo is null ? null : DateOnly.FromDateTime(shipDateTo.Value)
+    };
+
+    private TransactionSearchCriteria WithFocus(TransactionSearchCriteria filters) => focus switch
+    {
+        Focus.Complete => filters with { DocumentStatus = DocumentStatus.Green },
+        Focus.Collecting => filters with { DocumentStatus = DocumentStatus.Yellow },
+        Focus.Blocked => filters with { DocumentStatus = DocumentStatus.Red },
+        Focus.ReadyToSend => filters with
+        {
+            DocumentStatus = DocumentStatus.Green,
+            TransmissionStatus = TransmissionStatus.NotSent
+        },
+        Focus.Sent => filters with { TransmissionStatus = TransmissionStatus.Sent },
+        Focus.NotSent => filters with { TransmissionStatus = TransmissionStatus.NotSent },
+        Focus.PartlySent => filters with { TransmissionStatus = TransmissionStatus.PartiallySent },
+        Focus.Failed => filters with { TransmissionStatus = TransmissionStatus.Failed },
+        _ => filters
+    };
+
+    private static string FocusLabel(Focus? value) => value switch
+    {
+        Focus.Complete => "Complete",
+        Focus.Collecting => "Collecting documents",
+        Focus.Blocked => "Blocked",
+        Focus.ReadyToSend => "Ready to send",
+        Focus.Sent => "Sent",
+        Focus.NotSent => "Not sent",
+        Focus.PartlySent => "Partly sent",
+        Focus.Failed => "Send failed",
+        _ => ""
+    };
+
+    /// <summary>
+    /// One tile. A tile with a focus is a button; Total is not, because narrowing to
+    /// "everything" is what Clear already does.
+    /// </summary>
+    private RenderFragment Kpi(string label, int value, Color colour, Focus? target) => builder =>
+    {
+        bool selected = target is not null && focus == target;
+
+        builder.OpenComponent<MudItem>(0);
+        builder.AddAttribute(1, "xs", 6);
+        builder.AddAttribute(2, "sm", 4);
+        builder.AddAttribute(3, "md", 2);
+        builder.AddAttribute(4, "ChildContent", (RenderFragment)(inner =>
+        {
+            inner.OpenComponent<MudPaper>(0);
+            inner.AddAttribute(1, "Class", "pa-3");
+            inner.AddAttribute(2, "Elevation", selected ? 6 : 1);
+            inner.AddAttribute(3, "Style",
+                target is null ? "" : "cursor:pointer;" + (selected ? "outline:2px solid currentColor;" : ""));
+
+            if (target is not null)
+            {
+                inner.AddAttribute(4, "onclick",
+                    EventCallback.Factory.Create(this, () => SetFocus(selected ? null : target)));
+            }
+
+            inner.AddAttribute(5, "ChildContent", (RenderFragment)(card =>
+            {
+                card.OpenComponent<MudText>(0);
+                card.AddAttribute(1, "Typo", Typo.h4);
+                card.AddAttribute(2, "Color", colour);
+                card.AddAttribute(3, "ChildContent", (RenderFragment)(t => t.AddContent(0, value)));
+                card.CloseComponent();
+
+                card.OpenComponent<MudText>(4);
+                card.AddAttribute(5, "Typo", Typo.caption);
+                card.AddAttribute(6, "ChildContent", (RenderFragment)(t => t.AddContent(0, label)));
+                card.CloseComponent();
+            }));
+
+            inner.CloseComponent();
+        }));
+        builder.CloseComponent();
+    };
+
+    private void Open(TransactionSearchRow row) =>
+        Navigation.NavigateTo($"/shipment/{row.PacketId}");
+
+    private static Color DocumentStatusColour(string status) => status switch
+    {
+        DocumentStatus.Green => Color.Success,
+        DocumentStatus.Red => Color.Error,
+        _ => Color.Warning
+    };
+
+    private static string DocumentStatusLabel(string status) => status switch
+    {
+        DocumentStatus.Green => "Complete",
+        DocumentStatus.Red => "Blocked",
+        _ => "Collecting"
+    };
+
+    private static Color TransmissionStatusColour(string status) => status switch
+    {
+        TransmissionStatus.Sent => Color.Success,
+        TransmissionStatus.Failed => Color.Error,
+        TransmissionStatus.PartiallySent => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string TransmissionStatusLabel(string status) => status switch
+    {
+        TransmissionStatus.Sent => "Sent",
+        TransmissionStatus.Failed => "Send failed",
+        TransmissionStatus.PartiallySent => "Partly sent",
+        _ => "Not sent"
+    };
+}

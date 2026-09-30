@@ -1,0 +1,18 @@
+@page
+@model Hermes.Pages.ErrorModel
+@{
+    Layout = "_Layout";
+}
+
+<div class="container mt-5">
+    <h1 class="text-danger">Something went wrong</h1>
+    <p>
+        The error has been logged. If it keeps happening, contact the service desk and quote
+        the request ID below.
+    </p>
+
+    @if (!string.IsNullOrEmpty(Model.RequestId))
+    {
+        <p><strong>Request ID:</strong> <code>@Model.RequestId</code></p>
+    }
+</div>

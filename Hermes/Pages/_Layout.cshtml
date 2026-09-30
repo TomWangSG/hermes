@@ -1,0 +1,81 @@
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.AspNetCore.Hosting
+@using Microsoft.Extensions.Hosting
+@inject IWebHostEnvironment Env
+@namespace Hermes.Pages
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <!-- Start of Base data -->
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <component type="typeof(HeadOutlet)" render-mode="Server" />
+    <base href="~/" />
+    <!-- End of Base data -->
+    <!-- Start of Custom CSS stuff -->
+    @* Per-environment Indium bootstrap theme: the banner colour differs by environment
+       so nobody mistakes test for production. Same convention as ToolMasterBlazor. *@
+    @if (Env.IsEnvironment("Production"))
+    {
+        <link href="css/Indium_Light/bootstrap-prod.css" rel="stylesheet" />
+    }
+    else if (Env.IsEnvironment("Testing"))
+    {
+        <link href="css/Indium_Light/bootstrap-test.css" rel="stylesheet" />
+    }
+    else if (Env.IsEnvironment("Development"))
+    {
+        <link href="css/Indium_Light/bootstrap-dev.css" rel="stylesheet" />
+    }
+    else
+    {
+        <link href="css/Indium_Light/bootstrap-other.css" rel="stylesheet" />
+    }
+    <link href="css/site.css" rel="stylesheet" />
+    <link href="Hermes.styles.css" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700&display=swap" rel="stylesheet" />
+    <!-- End of Custom CSS stuff -->
+    <!-- Start of DevExpress stuff -->
+    <link rel="stylesheet" href="_content/DevExpress.Blazor.Themes/bootstrap-external.bs5.min.css" />
+    <!-- End of DevExpress stuff -->
+    <!-- Start of MudBlazor stuff -->
+    <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
+    <!-- End of MudBlazor stuff -->
+    <!-- Start of Indium font configuration -->
+    <link href="fonts/stylesheet.css" rel="stylesheet" />
+    <!-- End of Indium font configuration -->
+    <!-- Start of Font Awesome stuff -->
+    <link href="https://use.fontawesome.com/releases/v5.0.6/css/all.css" rel="stylesheet">
+    <!-- End of Font Awesome stuff -->
+    <!-- Start of favicon data -->
+    <link rel="apple-touch-icon" sizes="152x152" href="~/images/faviconImages/apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="~/images/faviconImages/favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="~/images/faviconImages/favicon-16x16.png">
+    <link rel="manifest" href="~/images/faviconImages/site.webmanifest" crossorigin="use-credentials">
+    <link rel="mask-icon" href="~/images/faviconImages/safari-pinned-tab.svg" color="#5bbad5">
+    <meta name="msapplication-TileColor" content="#da532c">
+    <meta name="theme-color" content="#ffffff">
+    <!-- End of favicon data -->
+</head>
+<body>
+    @RenderBody()
+
+    <div id="blazor-error-ui">
+        <environment include="Testing,Staging,Production">
+            An error has occurred. This application may no longer respond until reloaded.
+        </environment>
+        <environment include="Local,Development">
+            An unhandled exception has occurred. See browser dev tools for details.
+        </environment>
+        <a href="" class="reload">Please Reload</a>
+        <a class="dismiss">&#x1F5D9;</a>
+    </div>
+
+    <script src="js/functions.js"></script>
+    <script src="_framework/blazor.server.js"></script>
+    <script src="_content/MudBlazor/MudBlazor.min.js"></script>
+</body>
+</html>
