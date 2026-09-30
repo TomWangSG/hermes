@@ -17,4 +17,21 @@
   <ItemGroup>
     <ProjectReference Include="..\Hermes\Hermes.csproj" />
   </ItemGroup>
+  <!-- That reference is for the EF models and services, but it also drags the web
+       app's appsettings*.json into this project's publish output, where they land on
+       the same relative paths as our own and fail the publish with NETSDK1152.
+
+       Keeping ours rather than suppressing the error: the two files are not
+       interchangeable. The worker's carries the Sync section and its own connection
+       strings, so a publish that silently kept the web app's copy would install a
+       service with no sweep interval and no Syteline connection. -->
+  <Target Name="DropWebProjectSettingsFromPublish"
+          AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish
+        Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').StartsWith('appsettings'))
+                   And !$([System.String]::Copy('%(ResolvedFileToPublish.FullPath)').StartsWith('$(MSBuildProjectDirectory)'))" />
+    </ItemGroup>
+  </Target>
 </Project>
