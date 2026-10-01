@@ -43,10 +43,33 @@ GO
 -- 1. The database
 ----------------------------------------------------------------------------------
 
-IF DB_ID(N'Hermes') IS NULL
+--    SECTIONS 1 TO 4 NEED RIGHTS A DEPLOYMENT ACCOUNT SHOULD NOT HAVE
+--
+--    Creating a database and a login needs dbcreator and securityadmin. A build
+--    agent holding those on a production SQL Server is a far worse problem than
+--    the manual step they replace, so each section below checks whether the
+--    identity running it has the right, and reports instead of failing when it
+--    does not.
+--
+--    The effect: a DBA running this by hand does the whole job in one pass, and a
+--    release running it applies the schema and tells you plainly what a DBA still
+--    has to do. Nothing silently half-happens.
+
+IF HAS_PERMS_BY_NAME(NULL, NULL, 'CREATE ANY DATABASE') = 1 OR IS_SRVROLEMEMBER('sysadmin') = 1
 BEGIN
-    CREATE DATABASE [Hermes];
-    PRINT 'Created database Hermes';
+    IF DB_ID(N'Hermes') IS NULL
+    BEGIN
+        CREATE DATABASE [Hermes];
+        PRINT 'Created database Hermes';
+    END
+    ELSE
+        PRINT 'Database Hermes already present';
+END
+ELSE IF DB_ID(N'Hermes') IS NULL
+BEGIN
+    RAISERROR
+      ('The database Hermes does not exist and this account cannot create it. A DBA must run: CREATE DATABASE [Hermes];',
+       16, 1);
 END
 ELSE
     PRINT 'Database Hermes already present';
@@ -56,17 +79,20 @@ GO
 -- 2. The service account login
 --
 --    The account the IIS application pool and the Hermes.Sync service both run as.
---    Created here rather than by hand so an environment cannot be stood up half
---    configured.
 ----------------------------------------------------------------------------------
 
-IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_SECURITY\svc_hermes')
+IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_Security\svc_hermes')
+    PRINT 'Login HQ_Security\svc_hermes already present';
+ELSE IF HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN') = 1 OR IS_SRVROLEMEMBER('securityadmin') = 1
 BEGIN
-    CREATE LOGIN [HQ_SECURITY\svc_hermes] FROM WINDOWS WITH DEFAULT_DATABASE = [master];
-    PRINT 'Created login HQ_SECURITY\svc_hermes';
+    CREATE LOGIN [HQ_Security\svc_hermes] FROM WINDOWS WITH DEFAULT_DATABASE = [master];
+    PRINT 'Created login HQ_Security\svc_hermes';
 END
 ELSE
-    PRINT 'Login HQ_SECURITY\svc_hermes already present';
+BEGIN
+    PRINT 'SKIPPED - this account cannot create logins. A DBA must run:';
+    PRINT '  CREATE LOGIN [HQ_Security\svc_hermes] FROM WINDOWS WITH DEFAULT_DATABASE = [master];';
+END
 GO
 
 ----------------------------------------------------------------------------------
@@ -79,17 +105,29 @@ GO
 USE [Hermes]
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'HQ_SECURITY\svc_hermes')
+IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_Security\svc_hermes')
+    PRINT 'SKIPPED - the login does not exist yet, so its database rights cannot be granted.';
+ELSE IF HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY USER') = 1 OR IS_ROLEMEMBER('db_owner') = 1
 BEGIN
-    CREATE USER [HQ_SECURITY\svc_hermes] FOR LOGIN [HQ_SECURITY\svc_hermes];
-    PRINT 'Created user in Hermes';
-END
-GO
+    IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'HQ_Security\svc_hermes')
+    BEGIN
+        CREATE USER [HQ_Security\svc_hermes] FOR LOGIN [HQ_Security\svc_hermes];
+        PRINT 'Created user in Hermes';
+    END
 
-ALTER ROLE [db_datareader] ADD MEMBER [HQ_SECURITY\svc_hermes];
-ALTER ROLE [db_datawriter] ADD MEMBER [HQ_SECURITY\svc_hermes];
-GRANT EXECUTE ON SCHEMA::dbo TO [HQ_SECURITY\svc_hermes];
-PRINT 'Granted read, write and execute on Hermes';
+    ALTER ROLE [db_datareader] ADD MEMBER [HQ_Security\svc_hermes];
+    ALTER ROLE [db_datawriter] ADD MEMBER [HQ_Security\svc_hermes];
+    GRANT EXECUTE ON SCHEMA::dbo TO [HQ_Security\svc_hermes];
+    PRINT 'Granted read, write and execute on Hermes';
+END
+ELSE
+BEGIN
+    PRINT 'SKIPPED - this account cannot grant database rights. A DBA must run, in Hermes:';
+    PRINT '  CREATE USER [HQ_Security\svc_hermes] FOR LOGIN [HQ_Security\svc_hermes];';
+    PRINT '  ALTER ROLE [db_datareader] ADD MEMBER [HQ_Security\svc_hermes];';
+    PRINT '  ALTER ROLE [db_datawriter] ADD MEMBER [HQ_Security\svc_hermes];';
+    PRINT '  GRANT EXECUTE ON SCHEMA::dbo TO [HQ_Security\svc_hermes];';
+END
 GO
 
 ----------------------------------------------------------------------------------
@@ -100,16 +138,25 @@ GO
 --    reports it and carries on instead of failing the whole install.
 ----------------------------------------------------------------------------------
 
-IF DB_ID(N'Common') IS NOT NULL
-BEGIN
-    EXEC [Common].sys.sp_executesql N'
-        IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N''HQ_SECURITY\svc_hermes'')
-            CREATE USER [HQ_SECURITY\svc_hermes] FOR LOGIN [HQ_SECURITY\svc_hermes];
-        ALTER ROLE [db_datareader] ADD MEMBER [HQ_SECURITY\svc_hermes];';
-    PRINT 'Granted read on Common';
-END
+IF DB_ID(N'Common') IS NULL
+    PRINT 'SKIPPED - Common is not on this server. Hermes needs read access to it.';
+ELSE IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_Security\svc_hermes')
+    PRINT 'SKIPPED - the login does not exist yet, so its rights on Common cannot be granted.';
 ELSE
-    PRINT 'Common database not present on this server - skipped. Hermes needs read access to it.';
+BEGIN
+    BEGIN TRY
+        EXEC [Common].sys.sp_executesql N'
+            IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N''HQ_Security\svc_hermes'')
+                CREATE USER [HQ_Security\svc_hermes] FOR LOGIN [HQ_Security\svc_hermes];
+            ALTER ROLE [db_datareader] ADD MEMBER [HQ_Security\svc_hermes];';
+        PRINT 'Granted read on Common';
+    END TRY
+    BEGIN CATCH
+        PRINT 'SKIPPED - this account cannot grant rights on Common. A DBA must run, in Common:';
+        PRINT '  CREATE USER [HQ_Security\svc_hermes] FOR LOGIN [HQ_Security\svc_hermes];';
+        PRINT '  ALTER ROLE [db_datareader] ADD MEMBER [HQ_Security\svc_hermes];';
+    END CATCH
+END
 GO
 
 ----------------------------------------------------------------------------------
@@ -1297,7 +1344,7 @@ SELECT dp.[name] AS [user], r.[name] AS [role]
 FROM   sys.database_principals dp
 LEFT   JOIN sys.database_role_members rm ON rm.member_principal_id = dp.principal_id
 LEFT   JOIN sys.database_principals r    ON r.principal_id = rm.role_principal_id
-WHERE  dp.[name] = N'HQ_SECURITY\svc_hermes';
+WHERE  dp.[name] = N'HQ_Security\svc_hermes';
 GO
 
 PRINT '';

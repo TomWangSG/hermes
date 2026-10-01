@@ -51,7 +51,7 @@ builder.Services.AddDbContextFactory<CommonContext>(options =>
 builder.Services.AddScoped<Indium.Common.Models.User>();
 
 // SDSFinder pins GlobalOptions.BootstrapVersion, but that property is obsolete as of
-// DevExpress 25.2 and no longer needed — Bootstrap 5 is the default.
+// DevExpress 25.2 and no longer needed â€” Bootstrap 5 is the default.
 
 // Access control is driven by Active Directory group membership. Policies are declared in
 // configuration under AuthorizationPolicyGroups so adding or renaming a group is a config
@@ -96,7 +96,7 @@ if (OperatingSystem.IsWindows())
 }
 
 // Syteline read path. Authentication is a SYTELINE application username and password,
-// not HQ_SECURITY\svc_hermes - that account covers SQL, the document store and the
+// not HQ_Security\svc_hermes - that account covers SQL, the document store and the
 // Windows service. The password comes from user-secrets locally and from environment or
 // IIS configuration when deployed; it is never committed.
 OptionsBuilder<SytelineOptions> sytelineOptions = builder.Services.AddOptions<SytelineOptions>()
@@ -284,7 +284,7 @@ app.MapGet("/documents/{id:int}", async (
 .RequireAuthorization("User");
 
 // The import template. A plain endpoint rather than a static file because it lists the
-// document codes actually in the catalogue — a template naming codes that do not exist
+// document codes actually in the catalogue â€” a template naming codes that do not exist
 // would send an administrator round a loop of rejected files.
 app.MapGet("/admin/requirements-template.csv", async (
     IRequirementImportService import,

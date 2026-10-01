@@ -36,9 +36,10 @@
     .\Install-HermesDatabase.ps1 -ServerInstance 'sl10-pilot-db.ica.com' `
         -ScriptPath '.\Hermes\SQL\v1.0\Hermes - IND_App Permissions.sql'
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Integrated')]
 param(
-    [Parameter(Mandatory)] [string] $ServerInstance,
+    [Parameter(Mandatory, ParameterSetName = 'Integrated')] [string] $ServerInstance,
+    [Parameter(Mandatory, ParameterSetName = 'ConnectionString')] [string] $ConnectionString,
     [Parameter(Mandatory)] [string] $ScriptPath
 )
 
@@ -48,12 +49,27 @@ if (-not (Test-Path -LiteralPath $ScriptPath)) { throw "Script not found: $Scrip
 
 $scriptName = Split-Path $ScriptPath -Leaf
 
-Write-Host "Server : $ServerInstance"
+if ($PSCmdlet.ParameterSetName -eq 'ConnectionString') {
+    # Pass this from a SECRET release variable, never a literal. Note the scripts
+    # need sysadmin to create a login and dbcreator to create a database; an account
+    # holding only db_owner on Hermes will apply the schema and skip those sections
+    # with instructions, which is the intended split.
+    $connectionString = $ConnectionString
+
+    # Echo the target without the credential, so the log identifies the server it
+    # touched without publishing how to reach it.
+    $safe = ($ConnectionString -split ';' |
+             Where-Object { $_ -and $_ -notmatch '(?i)^\s*(password|pwd)\s*=' }) -join ';'
+    Write-Host "Target : $safe"
+}
+else {
+    $connectionString =
+        "Server=$ServerInstance;Database=master;Integrated Security=true;Encrypt=false;Application Name=Hermes Deployment"
+    Write-Host "Server : $ServerInstance (integrated)"
+}
+
 Write-Host "Script : $scriptName"
 Write-Host ''
-
-$connectionString =
-    "Server=$ServerInstance;Database=master;Integrated Security=true;Encrypt=false;Application Name=Hermes Deployment"
 
 $connection = New-Object System.Data.SqlClient.SqlConnection $connectionString
 

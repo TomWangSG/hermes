@@ -36,13 +36,13 @@ GO
 -- 1. The service account login
 ----------------------------------------------------------------------------------
 
-IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_SECURITY\svc_hermes')
+IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'HQ_Security\svc_hermes')
 BEGIN
-    CREATE LOGIN [HQ_SECURITY\svc_hermes] FROM WINDOWS WITH DEFAULT_DATABASE = [master];
-    PRINT 'Created login HQ_SECURITY\svc_hermes';
+    CREATE LOGIN [HQ_Security\svc_hermes] FROM WINDOWS WITH DEFAULT_DATABASE = [master];
+    PRINT 'Created login HQ_Security\svc_hermes';
 END
 ELSE
-    PRINT 'Login HQ_SECURITY\svc_hermes already present';
+    PRINT 'Login HQ_Security\svc_hermes already present';
 GO
 
 ----------------------------------------------------------------------------------
@@ -52,9 +52,9 @@ GO
 USE [IND_App]
 GO
 
-IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'HQ_SECURITY\svc_hermes')
+IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'HQ_Security\svc_hermes')
 BEGIN
-    CREATE USER [HQ_SECURITY\svc_hermes] FOR LOGIN [HQ_SECURITY\svc_hermes];
+    CREATE USER [HQ_Security\svc_hermes] FOR LOGIN [HQ_Security\svc_hermes];
     PRINT 'Created user in IND_App';
 END
 ELSE
@@ -65,11 +65,11 @@ GO
 -- 3. Read-only permissions
 ----------------------------------------------------------------------------------
 
-ALTER ROLE [db_datareader] ADD MEMBER [HQ_SECURITY\svc_hermes];
+ALTER ROLE [db_datareader] ADD MEMBER [HQ_Security\svc_hermes];
 GO
 
 -- Explicit, so a future role change cannot quietly grant writes on the ERP.
-DENY INSERT, UPDATE, DELETE ON SCHEMA::dbo TO [HQ_SECURITY\svc_hermes];
+DENY INSERT, UPDATE, DELETE ON SCHEMA::dbo TO [HQ_Security\svc_hermes];
 GO
 
 PRINT 'Read-only access granted on IND_App; writes explicitly denied.';
@@ -83,7 +83,7 @@ SELECT DB_NAME() AS [database], dp.[name] AS [user], r.[name] AS [role]
 FROM   sys.database_principals dp
 LEFT   JOIN sys.database_role_members rm ON rm.member_principal_id = dp.principal_id
 LEFT   JOIN sys.database_principals r    ON r.principal_id = rm.role_principal_id
-WHERE  dp.[name] = N'HQ_SECURITY\svc_hermes';
+WHERE  dp.[name] = N'HQ_Security\svc_hermes';
 GO
 
 -- The objects Hermes reads. All should return 1. A zero here means the mirror will
