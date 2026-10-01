@@ -10,7 +10,7 @@ namespace Hermes.Modules.Syteline;
 /// <see cref="Username"/> and <see cref="Password"/> are a <b>Syteline application
 /// account</b>, not a Windows or Active Directory account. The token endpoint is
 /// <c>{BaseUrl}/token/{Config}/{Username}/{Password}</c>, which takes a Syteline user
-/// and returns a token. <c>HQ_SECURITY\svc_hermes</c> is used for SQL, the document
+/// and returns a token. <c>HQ_Security\svc_hermes</c> is used for SQL, the document
 /// store and the Windows service — it cannot authenticate here.
 /// </para>
 /// <para>

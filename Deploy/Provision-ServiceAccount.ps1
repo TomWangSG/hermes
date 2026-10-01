@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Provisions HQ_SECURITY\svc_hermes on a Hermes application server.
+    Provisions HQ_Security\svc_hermes on a Hermes application server.
 
 .DESCRIPTION
     Grants the two server-side rights the SQL scripts cannot:
@@ -39,7 +39,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string] $Account       = 'HQ_SECURITY\svc_hermes',
+    [string] $Account       = 'HQ_Security\svc_hermes',
     # The local path behind the d$ share. Pass the UNC form only if you are deliberately
     # provisioning a remote server and are certain of the host name.
     [string] $DocumentStore = 'D:\inetpub\UploadedDocuments\Hermes',
@@ -188,6 +188,6 @@ Write-Host "`nStill to do by hand (not scriptable from here):" -ForegroundColor 
 Write-Host '  - Set the Hermes IIS application pool identity to this account.'
 Write-Host '  - Add the account to the LOCAL ADMINISTRATORS group on this server, which the'
 Write-Host '    d$ administrative share requires. Without it, uploads fail with access denied.'
-Write-Host '  - Install Hermes.Sync with: sc.exe create Hermes.Sync obj= "HQ_SECURITY\svc_hermes" password= "..."'
+Write-Host '  - Install Hermes.Sync with: sc.exe create Hermes.Sync obj= "HQ_Security\svc_hermes" password= "..."'
 Write-Host '  - Run the SQL scripts in Hermes\SQL\v1.0 and v1.1.'
 Write-Host '  - Confirm the document share is included in the nightly backup (open question 4.3).'

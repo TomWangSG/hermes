@@ -1,4 +1,4 @@
-# Hermes provisioning — `HQ_SECURITY\svc_hermes`
+# Hermes provisioning — `HQ_Security\svc_hermes`
 
 Everything the Hermes service account needs, and where to run it.
 
@@ -119,11 +119,11 @@ should migrate itself — it is commented out on purpose.
 # IIS application pool identity
 Import-Module WebAdministration
 Set-ItemProperty IIS:\AppPools\Hermes -Name processModel.identityType   -Value SpecificUser
-Set-ItemProperty IIS:\AppPools\Hermes -Name processModel.userName       -Value 'HQ_SECURITY\svc_hermes'
+Set-ItemProperty IIS:\AppPools\Hermes -Name processModel.userName       -Value 'HQ_Security\svc_hermes'
 Set-ItemProperty IIS:\AppPools\Hermes -Name processModel.password       -Value '<password>'
 
 # Hermes.Sync as a Windows Service
-sc.exe create Hermes.Sync binPath= "D:\Apps\Hermes.Sync\Hermes.Sync.exe" obj= "HQ_SECURITY\svc_hermes" password= "<password>" start= auto
+sc.exe create Hermes.Sync binPath= "D:\Apps\Hermes.Sync\Hermes.Sync.exe" obj= "HQ_Security\svc_hermes" password= "<password>" start= auto
 sc.exe description Hermes.Sync "Hermes shipment mirror and document retrieval"
 ```
 
@@ -132,7 +132,7 @@ sc.exe description Hermes.Sync "Hermes shipment mirror and document retrieval"
 registered for the site host, or Kerberos fails and silently degrades to NTLM:
 
 ```
-setspn -S HTTP/apps.ica.com HQ_SECURITY\svc_hermes
+setspn -S HTTP/apps.ica.com HQ_Security\svc_hermes
 ```
 
 Hermes reaches SQL as the service account itself, not as the signed-in user, so no
