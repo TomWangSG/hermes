@@ -110,7 +110,7 @@ steps:
   inputs:
     command: publish
     publishWebProjects: false
-    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out/$(webProjectName) $(webProjectName)/$(webProjectName).csproj --no-self-contained'
+    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out $(webProjectName)/$(webProjectName).csproj --no-self-contained'
     zipAfterPublish: true
 
 - task: DotNetCoreCLI@2
@@ -118,7 +118,7 @@ steps:
   inputs:
     command: publish
     publishWebProjects: false
-    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out/$(syncProjectName) $(syncProjectName)/$(syncProjectName).csproj --no-self-contained'
+    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out $(syncProjectName)/$(syncProjectName).csproj --no-self-contained'
     zipAfterPublish: true
 
 # Loose, not zipped. Hermes owns its schema in SQL scripts rather than EF
@@ -135,8 +135,12 @@ steps:
       Deploy/**/*
     TargetFolder: '$(artifactRoot)/out'
 
+# targetPath is the `out` folder itself, not its parent. PublishBuildArtifacts
+# carries the NAME of the folder it is given into the artifact, so publishing the
+# parent produced _Hermes/Hermes/artifact/out/... and the release found nothing at
+# the path it reads. Publishing `out` directly yields _Hermes/Hermes/out/...
 - task: PublishBuildArtifacts@1
   displayName: 'publish artifact'
   inputs:
-    targetPath: '$(artifactRoot)'
+    targetPath: '$(artifactRoot)/out'
     ArtifactName: '$(webProjectName)'
