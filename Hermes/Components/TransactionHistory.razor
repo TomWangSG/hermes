@@ -1,0 +1,165 @@
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+
+@inject IAuditService Audit
+@inject ILogger<TransactionHistory> Logger
+
+@*
+    Every recorded event for one packet, newest first.
+
+    Collapsed by default. On a busy packet this runs to dozens of lines, and it answers
+    a question nobody asks until something has gone wrong - "why is this still open",
+    "who removed that file", "when did it turn Green". The distribution panel above
+    keeps its own send log, which answers the different question of exactly what went to
+    whom.
+*@
+
+<MudExpansionPanels Elevation="0">
+    <MudExpansionPanel @bind-Expanded="expanded">
+        <TitleContent>
+            <div class="d-flex align-center" style="gap:10px;">
+                <MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Small" />
+                <MudText Typo="Typo.subtitle1">Transaction history</MudText>
+                @if (events.Count > 0)
+                {
+                    <MudChip T="string" Class="ma-0" Size="Size.Small" Variant="Variant.Outlined">
+                        @events.Count event@(events.Count == 1 ? "" : "s")
+                    </MudChip>
+                }
+            </div>
+        </TitleContent>
+        <ChildContent>
+            @if (loading)
+            {
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+            }
+            else if (events.Count == 0)
+            {
+                @* Packets that existed before the audit log was added have no history
+                   until something happens to them. Say so rather than showing a blank. *@
+                <MudText Typo="Typo.body2">
+                    Nothing has been recorded for this packet yet.
+                </MudText>
+            }
+            else
+            {
+                <MudTable Items="@events" Dense="true" Hover="true" Elevation="0" Bordered="true"
+                          T="AuditEvent">
+                    <HeaderContent>
+                        <MudTh Style="white-space:nowrap">When</MudTh>
+                        <MudTh>Event</MudTh>
+                        <MudTh>Document</MudTh>
+                        <MudTh>Detail</MudTh>
+                        <MudTh>By</MudTh>
+                    </HeaderContent>
+                    <RowTemplate Context="e">
+                        <MudTd DataLabel="When" Style="white-space:nowrap">
+                            <MudText Typo="Typo.caption">
+                                @e.OccurredOn.ToLocalTime().ToString("d MMM yyyy HH:mm:ss")
+                            </MudText>
+                        </MudTd>
+                        <MudTd DataLabel="Event">
+                            <div class="d-flex align-center" style="gap:6px;">
+                                <MudIcon Icon="@Icon(e.EventType)" Size="Size.Small"
+                                         Color="@Colour(e)" />
+                                <MudText Typo="Typo.body2">@AuditEventType.Describe(e.EventType)</MudText>
+                            </div>
+                        </MudTd>
+                        <MudTd DataLabel="Document">
+                            <MudText Typo="Typo.caption">@(e.DocumentType?.Code ?? "—")</MudText>
+                        </MudTd>
+                        <MudTd DataLabel="Detail">
+                            <MudText Typo="Typo.caption">@(e.Detail ?? "")</MudText>
+                        </MudTd>
+                        <MudTd DataLabel="By">
+                            <MudText Typo="Typo.caption">@e.ActedBy</MudText>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+
+                <MudText Typo="Typo.caption" Class="d-block mt-2">
+                    Times are local. History is never edited or removed.
+                </MudText>
+            }
+        </ChildContent>
+    </MudExpansionPanel>
+</MudExpansionPanels>
+
+@code {
+    [Parameter] public int? PacketId { get; set; }
+
+    /// <summary>
+    /// Not read directly. It is here so the history reloads after an upload, a removal
+    /// or a send, each of which writes events.
+    /// </summary>
+    [Parameter] public object? Version { get; set; }
+
+    private IReadOnlyList<AuditEvent> events = [];
+    private bool loading;
+    private bool expanded;
+
+    private int? loadedFor;
+    private object? loadedVersion;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (PacketId is null)
+        {
+            events = [];
+            return;
+        }
+
+        if (loadedFor == PacketId && ReferenceEquals(loadedVersion, Version))
+        {
+            return;
+        }
+
+        loadedFor = PacketId;
+        loadedVersion = Version;
+
+        // Loaded whether or not the panel is open. It is a handful of rows, and having
+        // the count in the header is most of the value - it tells a technician at a
+        // glance whether anything has happened to this packet at all.
+        loading = true;
+
+        try
+        {
+            events = await Audit.ForPacketAsync(PacketId.Value);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load history for packet {PacketId}.", PacketId);
+            events = [];
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private static string Icon(string eventType) => eventType switch
+    {
+        AuditEventType.TransactionCreated => Icons.Material.Filled.AddCircleOutline,
+        AuditEventType.TrackingNumbersAdded => Icons.Material.Filled.LocalShipping,
+        AuditEventType.DocumentUploaded => Icons.Material.Filled.Upload,
+        AuditEventType.DocumentReplaced => Icons.Material.Filled.SwapHoriz,
+        AuditEventType.DocumentRemoved => Icons.Material.Filled.DeleteOutline,
+        AuditEventType.UploadRejected => Icons.Material.Filled.Block,
+        AuditEventType.DocumentStatusChanged => Icons.Material.Filled.Flag,
+        AuditEventType.DistributionSent => Icons.Material.Filled.Send,
+        AuditEventType.DistributionFailed => Icons.Material.Filled.ErrorOutline,
+        AuditEventType.DistributionBlocked => Icons.Material.Filled.Block,
+        _ => Icons.Material.Filled.Circle
+    };
+
+    /// <summary>
+    /// Driven by the outcome rather than the event type, so a refused upload and a
+    /// failed send read the same way without listing every type twice.
+    /// </summary>
+    private static Color Colour(AuditEvent e) => e.Result switch
+    {
+        AuditResult.Failed => Color.Error,
+        AuditResult.Rejected => Color.Warning,
+        _ => Color.Default
+    };
+}

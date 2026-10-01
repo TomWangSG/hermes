@@ -1,0 +1,55 @@
+@page "/admin"
+@page "/admin/customer-config"
+@attribute [Authorize(Policy = "Admin")]
+
+<PageTitle>Admin — Hermes</PageTitle>
+
+@*
+    The Admin section. Each area of administration is a tab; the document-type catalogue
+    and system settings slot in beside Customer Requirements as they are built.
+
+    The second route keeps the earlier /admin/customer-config link working rather than
+    breaking a URL someone may already have open.
+*@
+
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-6">
+
+    <MudText Typo="Typo.h5" Class="mb-4">Admin</MudText>
+
+    <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-4">
+        <MudTabPanel Text="Customer Requirements" Icon="@Icons.Material.Filled.Business">
+            <CustomerRequirementsAdmin @ref="requirements" />
+        </MudTabPanel>
+
+        @* Bulk load sits beside the per-customer screen rather than inside it: it is a
+           different job, done occasionally and in bulk, and mixing a file upload into a
+           screen full of checkboxes invited applying one while editing the other. *@
+        <MudTabPanel Text="Bulk Import" Icon="@Icons.Material.Filled.UploadFile">
+            <RequirementImport Changed="@OnImported" />
+        </MudTabPanel>
+
+        @* Last, because it is the least-used of the three and the most consequential:
+           the codes here are what the other two tabs and every import file refer to. *@
+        <MudTabPanel Text="Document Catalogue" Icon="@Icons.Material.Filled.LibraryBooks">
+            <DocumentCatalogAdmin />
+        </MudTabPanel>
+    </MudTabs>
+
+</MudContainer>
+
+@code {
+    private CustomerRequirementsAdmin? requirements;
+
+    /// <summary>
+    /// An import writes the same rows the Customer Requirements tab lists, and that tab
+    /// is already rendered behind this one. Without this, switching back after an import
+    /// shows counts from before it.
+    /// </summary>
+    private async Task OnImported()
+    {
+        if (requirements is not null)
+        {
+            await requirements.RefreshAsync();
+        }
+    }
+}

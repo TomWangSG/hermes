@@ -1,0 +1,786 @@
+﻿using Hermes.EFContexts;
+using Hermes.EFModels;
+using Hermes.Modules.Distribution;
+using Hermes.Modules.Services;
+using Hermes.Modules.Storage;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Moq;
+
+namespace Hermes.Tests;
+
+/// <summary>
+/// Covers how a packet becomes messages: recipients grouped by the documents they are
+/// configured for, what blocks a send, and how the retry limit counts.
+/// </summary>
+[TestClass]
+public sealed class DistributionServiceTests
+{
+    private const string Cust = "9023603";
+    private const int Seq = 8;
+    private const string Site = "BPD";
+    private const int PacketId = 1;
+
+    [TestMethod]
+    public async Task Plan_GivesARecipientOnlyTheDocumentsTheyAreConfiguredFor()
+    {
+        // The whole reason distribution fans out: a quality contact set up for the
+        // certificate must not receive the commercial invoice.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsTrue(plan.CanSend, plan.Blocked);
+        Assert.AreEqual(2, plan.Messages.Count);
+
+        DistributionMessage toAp = plan.Messages.Single(m => m.Recipients.Any(r => r.Email == "ap@example.com"));
+        CollectionAssert.AreEqual(new[] { "slip.pdf" }, toAp.Documents.Select(d => d.OriginalFileName).ToArray());
+
+        DistributionMessage toQuality = plan.Messages.Single(m => m.Recipients.Any(r => r.Email == "quality@example.com"));
+        CollectionAssert.AreEqual(new[] { "coa.pdf" }, toQuality.Documents.Select(d => d.OriginalFileName).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Plan_PutsRecipientsWithTheSameDocumentsInOneMessage()
+    {
+        // Two contacts entitled to the same documents share a mail. Sending them one
+        // each would be indistinguishable to them and doubles the relay traffic.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(slip, "jane@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.AreEqual(1, plan.Messages.Count);
+        CollectionAssert.AreEqual(
+            new[] { "ap@example.com", "jane@example.com" },
+            plan.Messages[0].Recipients.Select(r => r.Email).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Plan_GivesAnAllDocumentsContactEverythingInOneMessage()
+    {
+        // A NULL DocumentTypeId contact receives every document, and must not be split
+        // into one mail per document.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(null, "shipping@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.AreEqual(1, plan.Messages.Count);
+        Assert.AreEqual(2, plan.Messages[0].Documents.Count);
+    }
+
+    [TestMethod]
+    public async Task Plan_RefusesAnIncompletePacket()
+    {
+        // Sending half a packet is worse than not sending: the customer believes they
+        // have everything.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(null, "shipping@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend);
+        StringAssert.Contains(plan.Blocked, "COA");
+    }
+
+    [TestMethod]
+    public async Task Plan_RefusesWhenNobodyIsConfiguredToReceiveAnything()
+    {
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend);
+        StringAssert.Contains(plan.Blocked, "nobody");
+    }
+
+    [TestMethod]
+    public async Task Plan_AppliesTheSizeCeilingPerMessageNotPerPacket()
+    {
+        // Each message is a separate mail, so a packet whose total exceeds the ceiling
+        // is still sendable provided no single message does.
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 3000);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf", sizeBytes: 2000);
+        f.AddDocument(coa, "coa.pdf", sizeBytes: 2000);
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.AreEqual(4000, plan.TotalBytes, "The packet total is over the ceiling...");
+        Assert.IsTrue(plan.CanSend, "...but no single message is, so it must still send.");
+    }
+
+    [TestMethod]
+    public async Task Send_CountsTheRetryLimitInBatchesNotMessages()
+    {
+        // One send produces one row per recipient group. Counting rows would exhaust a
+        // limit of two on the first send of a packet that fans out to two groups.
+        Fixture f = await Fixture.CreateAsync(maxSendAttempts: 2);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult first = await f.Service.SendAsync(PacketId, "tester");
+        Assert.IsTrue(first.Ok, first.Error);
+        Assert.AreEqual(2, first.SendIds.Count, "Two recipient groups means two messages.");
+
+        DistributionResult second = await f.Service.SendAsync(PacketId, "tester");
+        Assert.IsTrue(second.Ok, "The second SEND must be allowed - the limit counts sends, not mails.");
+
+        DistributionResult third = await f.Service.SendAsync(PacketId, "tester");
+        Assert.IsFalse(third.Ok);
+        StringAssert.Contains(third.Error, "limit");
+
+        await using HermesContext check = f.Context();
+
+        Assert.AreEqual(4, await check.EmailSends.CountAsync(), "Two sends of two messages each.");
+        Assert.AreEqual(2, await check.EmailSends.Select(s => s.SendBatch).Distinct().CountAsync());
+    }
+
+    [TestMethod]
+    public async Task Send_SnapshotsRecipientsAndDocumentsAgainstEachMessage()
+    {
+        // The send history has to stay readable after the configuration changes, so
+        // addresses and names are copied rather than looked up later.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com", contactName: "Quality");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "page1.pdf");
+        f.AddDocument(coa, "page2.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+        Assert.IsTrue(result.Ok, result.Error);
+
+        await using HermesContext check = f.Context();
+
+        EmailSend send = await check.EmailSends
+            .Include(s => s.Recipients)
+            .Include(s => s.Documents)
+            .SingleAsync();
+
+        Assert.AreEqual(SendStatus.Sent, send.Status);
+        Assert.AreEqual("tester", send.SentBy);
+        Assert.AreEqual(1, send.Recipients.Count);
+        Assert.AreEqual("quality@example.com", send.Recipients[0].EmailAddress);
+        Assert.AreEqual("Quality", send.Recipients[0].ContactNameSnapshot);
+        Assert.AreEqual(2, send.Documents.Count, "Both pages travelled with the message.");
+        ShipmentPacket after = await check.ShipmentPackets.SingleAsync();
+        Assert.AreEqual(TransmissionStatus.Sent, after.TransmissionStatus);
+        Assert.AreEqual(DocumentStatus.Green, after.DocumentStatus,
+            "Sending must not disturb the document status - that is the point of the split.");
+    }
+
+    [TestMethod]
+    public async Task Send_RecordsAFailedAttemptRatherThanLosingIt()
+    {
+        // A relay rejection must leave a row saying so. Silently dropping the attempt
+        // would let a technician believe the customer has their documents.
+        Fixture f = await Fixture.CreateAsync(sendSucceeds: false);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        Assert.AreEqual(1, result.SendIds.Count, "The attempt is still recorded.");
+
+        await using HermesContext check = f.Context();
+
+        EmailSend send = await check.EmailSends.SingleAsync();
+        Assert.AreEqual(SendStatus.Failed, send.Status);
+        Assert.IsFalse(string.IsNullOrWhiteSpace(send.ErrorMessage));
+        ShipmentPacket after = await check.ShipmentPackets.SingleAsync();
+        Assert.AreEqual(TransmissionStatus.Failed, after.TransmissionStatus);
+        Assert.AreEqual(DocumentStatus.Green, after.DocumentStatus,
+            "A failed send does not make the documents incomplete.");
+    }
+
+    [TestMethod]
+    public async Task Send_RedirectsAwayFromCustomersLocallyButStillSnapshotsTheRealAddress()
+    {
+        // The safety net for a developer running against real customer configuration.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "dev@indium.com", environment: "Local");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.AreEqual(1, f.Sent.Count);
+        Assert.AreEqual("dev@indium.com", f.Sent[0].Recipients.Single().Address);
+        StringAssert.Contains(f.Sent[0].Subject, "[TEST]");
+        StringAssert.Contains(f.Sent[0].HtmlBody, "quality@example.com");
+
+        await using HermesContext check = f.Context();
+
+        Assert.AreEqual(
+            "quality@example.com",
+            (await check.EmailRecipients.SingleAsync()).EmailAddress,
+            "The history records who the documents were MEANT for.");
+    }
+
+    [TestMethod]
+    public async Task Send_IgnoresTheRedirectOnADeployedEnvironment()
+    {
+        // A redirect left in configuration on Production would divert every customer's
+        // documents to one mailbox, so the environment decides, not the setting.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "dev@indium.com", environment: "Production");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.AreEqual("quality@example.com", f.Sent.Single().Recipients.Single().Address);
+        Assert.IsFalse(f.Sent[0].Subject.Contains("[TEST]"));
+    }
+
+    [TestMethod]
+    public async Task Send_ReportsADocumentMissingFromDiskWithoutLosingTheAttempt()
+    {
+        // The row survives forever, the file may not. The send has to fail clearly
+        // rather than mail a customer an empty attachment.
+        Fixture f = await Fixture.CreateAsync(fileOnDisk: false);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "gone.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        StringAssert.Contains(result.Error, "gone.pdf");
+        Assert.AreEqual(0, f.Sent.Count, "Nothing may leave when a file is missing.");
+
+        await using HermesContext check = f.Context();
+        Assert.AreEqual(SendStatus.Failed, (await check.EmailSends.SingleAsync()).Status);
+    }
+
+    [TestMethod]
+    public async Task History_ReadsNewestSendFirstButKeepsEachSendInOrder()
+    {
+        // The panel shows this list as-is. A batch has to read as one event, so the
+        // batches descend while the messages inside one ascend.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf");
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+        await f.Service.SendAsync(PacketId, "tester");
+
+        IReadOnlyList<EmailSend> history = await f.Service.HistoryAsync(PacketId);
+
+        Assert.AreEqual(4, history.Count);
+        CollectionAssert.AreEqual(
+            new[] { 2, 2, 1, 1 },
+            history.Select(s => s.SendBatch).ToArray(),
+            "Newest send first.");
+        CollectionAssert.AreEqual(
+            new[] { 3, 4, 1, 2 },
+            history.Select(s => s.AttemptNumber).ToArray(),
+            "Messages within one send stay in the order they went out.");
+
+        Assert.IsTrue(history.All(s => s.Recipients.Count > 0), "Recipients must be loaded for the panel.");
+        Assert.IsTrue(history.All(s => s.Documents.Count > 0), "Attachments must be loaded for the panel.");
+    }
+
+    [TestMethod]
+    public async Task Send_OpensTheBodyWithTheCustomersOwnPurchaseOrder()
+    {
+        // The recipient filed the order under their PO, not an Indium order number.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        EmailRequest request = f.Sent.Single();
+
+        StringAssert.Contains(
+            request.PlainTextBody,
+            "Attached are the documents requested for order: 2716010913");
+        StringAssert.Contains(
+            request.HtmlBody,
+            "Attached are the documents requested for order: 2716010913");
+    }
+
+    [TestMethod]
+    public async Task Send_CarriesBothOrderNumbersAndTheDocumentCodesInTheSubject()
+    {
+        // The customer files under their PO, Indium under the MS number. A subject with
+        // only one of them makes somebody look the other up.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        string subject = f.Sent.Single().Subject;
+
+        StringAssert.Contains(subject, "PO 2716010913", "The customer's own number.");
+        StringAssert.Contains(subject, "order MS00014703", "Indium's number.");
+        StringAssert.Contains(subject, "(COA)", "Which documents, so sibling mails differ.");
+
+        await using HermesContext check = f.Context();
+        Assert.AreEqual(subject, (await check.EmailSends.SingleAsync()).SubjectSnapshot,
+            "The history has to show what was actually sent.");
+    }
+
+    [TestMethod]
+    public async Task Send_FallsBackToTheIndiumOrderNumberWhenNoPurchaseOrderWasRecorded()
+    {
+        // Not every order carries a customer PO. Labelling it as Indium's is honest;
+        // presenting it as theirs would send them looking for a number they never used.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, custPo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        StringAssert.Contains(
+            f.Sent.Single().PlainTextBody,
+            "Attached are the documents requested for Indium order: MS00014703");
+
+        // Without a PO the subject says "order MS00014703" once, not an empty "PO /".
+        string subject = f.Sent.Single().Subject;
+        StringAssert.Contains(subject, "order MS00014703");
+        Assert.IsFalse(subject.Contains("PO "), "There is no PO to quote.");
+    }
+
+    [TestMethod]
+    public async Task Send_PlacesEachContactInTheHeaderTheyAreConfiguredFor()
+    {
+        // The defect this test exists for: every recipient used to go into To
+        // regardless of configuration, so a blind-copied address was visible to
+        // everyone else on the message.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com", "Quality");
+        f.AddContact(coa, "watcher@example.com", recipientType: RecipientType.Cc);
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+        Assert.IsTrue(result.Ok, result.Error);
+
+        EmailRequest sent = f.Sent.Single();
+
+        CollectionAssert.AreEqual(new[] { "quality@example.com" },
+            sent.Recipients.Select(r => r.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { "watcher@example.com" },
+            sent.Cc.Select(r => r.Address).ToArray());
+        CollectionAssert.AreEqual(new[] { "archive@example.com" },
+            sent.Bcc.Select(r => r.Address).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Send_NeverLeaksABlindCopiedAddressIntoTheMessageBody()
+    {
+        // The body lists intended recipients only when redirecting. On a real send it
+        // must not, or BCC would be defeated by the very text that documents it.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        EmailRequest sent = f.Sent.Single();
+
+        Assert.IsFalse(sent.PlainTextBody.Contains("archive@example.com"),
+            "A blind-copied address must not appear in the plain-text body.");
+        Assert.IsFalse(sent.HtmlBody.Contains("archive@example.com"),
+            "A blind-copied address must not appear in the HTML body.");
+    }
+
+    [TestMethod]
+    public async Task Send_SnapshotsTheHeaderEachRecipientWasPlacedIn()
+    {
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null);
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        await using HermesContext check = f.Context();
+
+        Dictionary<string, string> byAddress = await check.EmailRecipients
+            .ToDictionaryAsync(r => r.EmailAddress, r => r.RecipientType);
+
+        Assert.AreEqual(RecipientType.To, byAddress["quality@example.com"]);
+        Assert.AreEqual(RecipientType.Bcc, byAddress["archive@example.com"],
+            "History has to show the address was blind-copied, not openly addressed.");
+    }
+
+    [TestMethod]
+    public async Task Plan_RefusesWhenEveryRecipientForADocumentIsCcOrBcc()
+    {
+        // EmailAPI rejects a request with no To recipients outright, so this would fail
+        // at the relay. Refusing up front names the fix instead.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend);
+        StringAssert.Contains(plan.Blocked, "COA");
+        StringAssert.Contains(plan.Blocked, "archive@example.com");
+        StringAssert.Contains(plan.Blocked, "To");
+    }
+
+    [TestMethod]
+    public async Task Plan_TreatsAnAddressConfiguredTwiceAsTheMoreVisibleOfTheTwo()
+    {
+        // Someone listed as both To and BCC is expected to be seen. Demoting them to
+        // BCC would hide a recipient the customer believes is on the message.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "both@example.com", recipientType: RecipientType.Bcc);
+        f.AddContact(coa, "both@example.com", recipientType: RecipientType.To);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsTrue(plan.CanSend, plan.Blocked);
+        ChecklistRecipient only = plan.Messages.Single().Recipients.Single();
+        Assert.AreEqual(RecipientType.To, only.RecipientType);
+    }
+
+    [TestMethod]
+    public async Task Send_CollapsesEveryHeaderIntoOneAddressWhenRedirecting()
+    {
+        // Preserving CC and BCC under redirect would send the developer three copies
+        // and prove nothing.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "dev@indium.com");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(coa, "watcher@example.com", recipientType: RecipientType.Cc);
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester");
+
+        EmailRequest sent = f.Sent.Single();
+
+        Assert.AreEqual("dev@indium.com", sent.Recipients.Single().Address);
+        Assert.AreEqual(0, sent.Cc.Count);
+        Assert.AreEqual(0, sent.Bcc.Count);
+
+        // The test banner still has to say where each would have gone, by header.
+        StringAssert.Contains(sent.PlainTextBody, "To: quality@example.com");
+        StringAssert.Contains(sent.PlainTextBody, "CC: watcher@example.com");
+        StringAssert.Contains(sent.PlainTextBody, "BCC: archive@example.com");
+    }
+
+    // ------------------------------------------------------------------ fixture
+
+    private sealed class Fixture
+    {
+        public required DistributionService Service { get; init; }
+        public required List<EmailRequest> Sent { get; init; }
+        public required InMemoryFactory Factory { get; init; }
+        public required HermesContext Seed { get; init; }
+
+        public HermesContext Context() => Factory.CreateDbContext();
+
+        public static async Task<Fixture> CreateAsync(
+            long maxAttachmentBytes = 31_457_280,
+            int maxSendAttempts = 3,
+            bool sendSucceeds = true,
+            bool fileOnDisk = true,
+            string? redirectAllTo = null,
+            string environment = "Local",
+            string? custPo = "2716010913")
+        {
+            InMemoryFactory factory = new(Guid.NewGuid().ToString());
+            HermesContext seed = factory.CreateDbContext();
+
+            seed.ShipmentPackets.Add(new ShipmentPacket
+            {
+                Id = PacketId,
+                SiteRef = Site,
+                OrderNumber = "MS00014703",
+                ShipDate = new DateOnly(2021, 5, 10),
+                CustNumSnapshot = Cust,
+                CustSeqSnapshot = Seq,
+                CustPoSnapshot = custPo,
+                DocumentStatus = DocumentStatus.Yellow,
+                TransmissionStatus = TransmissionStatus.NotSent,
+                CreatedBy = "tester"
+            });
+            await seed.SaveChangesAsync();
+
+            List<EmailRequest> sent = [];
+
+            Mock<IEmailApiClient> email = new();
+            email.Setup(c => c.SendAsync(It.IsAny<EmailRequest>(), It.IsAny<CancellationToken>()))
+                 .Callback<EmailRequest, CancellationToken>((r, _) => sent.Add(r))
+                 .ReturnsAsync(sendSucceeds
+                     ? EmailSendOutcome.Sent
+                     : EmailSendOutcome.Failed("The relay rejected every recipient address."));
+
+            Mock<IDocumentStore> store = new();
+            store.Setup(s => s.OpenRead(It.IsAny<string>()))
+                 .Returns(() => fileOnDisk ? new MemoryStream([1, 2, 3, 4]) : null);
+
+            Mock<IWebHostEnvironment> host = new();
+            host.SetupGet(h => h.EnvironmentName).Returns(environment);
+
+            return new Fixture
+            {
+                Factory = factory,
+                Seed = seed,
+                Sent = sent,
+                Service = new DistributionService(
+                    factory,
+                    new ChecklistService(factory, NullLogger<ChecklistService>.Instance),
+                    store.Object,
+                    email.Object,
+                    new PacketStatusService(
+                        new ChecklistService(factory, NullLogger<ChecklistService>.Instance),
+                        new AuditService(factory, NullLogger<AuditService>.Instance),
+                NullLogger<PacketStatusService>.Instance),
+                    new AuditService(factory, NullLogger<AuditService>.Instance),
+                    Options.Create(new DistributionOptions
+                    {
+                        MaxAttachmentBytes = maxAttachmentBytes,
+                        MaxSendAttempts = maxSendAttempts
+                    }),
+                    Options.Create(new EmailOptions
+                    {
+                        BaseUrl = "https://apis-dev.ica.com/EmailAPI/",
+                        RedirectAllTo = redirectAllTo
+                    }),
+                    host.Object,
+                    NullLogger<DistributionService>.Instance)
+            };
+        }
+
+        public Task SaveAsync() => Seed.SaveChangesAsync();
+
+        public DocumentType AddType(string code, string name, int sort)
+        {
+            DocumentType type = new()
+            {
+                Code = code,
+                Name = name,
+                SortOrder = sort,
+                IsActive = true,
+                CreatedOn = DateTime.UtcNow,
+                CreatedBy = "tester"
+            };
+            Seed.DocumentTypes.Add(type);
+            Seed.SaveChanges();
+            return type;
+        }
+
+        public void AddRequirement(DocumentType type, bool isRequired = true) =>
+            Seed.CustomerDocumentRequirements.Add(new CustomerDocumentRequirement
+            {
+                CustNum = Cust,
+                CustSeq = Seq,
+                SiteRef = Site,
+                DocumentTypeId = type.Id,
+                IsRequired = isRequired,
+                IsActive = true,
+                CreatedOn = DateTime.UtcNow,
+                CreatedBy = "tester"
+            });
+
+        public void AddContact(DocumentType? type, string email, string? contactName = null,
+                               string recipientType = RecipientType.To) =>
+            Seed.CustomerContacts.Add(new CustomerContact
+            {
+                CustNum = Cust,
+                CustSeq = Seq,
+                SiteRef = Site,
+                DocumentTypeId = type?.Id,
+                ContactName = contactName,
+                Email = email,
+                RecipientType = recipientType,
+                IsActive = true,
+                CreatedOn = DateTime.UtcNow,
+                CreatedBy = "tester"
+            });
+
+        public void AddDocument(DocumentType type, string fileName, long sizeBytes = 1024) =>
+            Seed.ShipmentDocuments.Add(new ShipmentDocument
+            {
+                PacketId = PacketId,
+                DocumentTypeId = type.Id,
+                OriginalFileName = fileName,
+                StoredFileName = $"doc_{fileName}",
+                StoredPath = $@"{Cust}\{Site}-MS00014703-20210510\doc_{fileName}",
+                FileExtension = ".pdf",
+                ContentType = "application/pdf",
+                FileSizeBytes = sizeBytes,
+                Source = DocumentSource.Uploaded,
+                UploadedOn = DateTime.UtcNow,
+                UploadedBy = "tester"
+            });
+    }
+
+    private sealed class InMemoryFactory(string databaseName) : IDbContextFactory<HermesContext>
+    {
+        public HermesContext CreateDbContext() =>
+            new(new DbContextOptionsBuilder<HermesContext>()
+                .UseInMemoryDatabase(databaseName)
+                .Options);
+    }
+}

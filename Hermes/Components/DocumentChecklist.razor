@@ -1,0 +1,723 @@
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+
+@inject IDocumentService Documents
+@inject IRequirementWaiverService Waivers
+@inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject ILogger<DocumentChecklist> Logger
+
+@*
+    The packet's document checklist, with upload and preview per row.
+
+    Preview uses the browser's own PDF viewer through the /documents/{id} endpoint rather
+    than a viewer component. That keeps the dependency list shorter and works for every
+    type the store accepts — PDFs and images render inline, anything else downloads.
+*@
+
+@if (Checklist is null)
+{
+    <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+}
+else if (Checklist.ConfigurationMissing)
+{
+    @* An actionable configuration condition, not a system failure. *@
+    <MudAlert Severity="Severity.Warning">
+        <MudText Typo="Typo.body2">
+            <b>No document requirements are configured</b> for customer @CustomerLabel.
+            Until Customer Service adds them, Hermes cannot tell which documents this
+            shipment needs.
+        </MudText>
+    </MudAlert>
+}
+else
+{
+    <div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
+        <MudText Typo="Typo.subtitle1">Required documents</MudText>
+        <MudChip T="string" Class="ma-0" Size="Size.Small"
+                 Color="@(Checklist.IsComplete ? Color.Success : Color.Warning)">
+            @Checklist.ResolvedRequiredCount of @Checklist.RequiredCount supplied
+        </MudChip>
+        @if (Checklist.WaivedRequiredCount > 0)
+        {
+            @* Called out rather than folded into the count: a packet that is complete
+               because something was skipped is not the same as one where everything
+               arrived, and the difference should not need hunting for. *@
+            <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Info"
+                     Variant="Variant.Outlined">
+                @Checklist.WaivedRequiredCount not required
+            </MudChip>
+        }
+        @if (Checklist.IsComplete)
+        {
+            <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Success"
+                     Icon="@Icons.Material.Filled.CheckCircle">
+                Complete
+            </MudChip>
+        }
+        <MudSpacer />
+        @if (!string.IsNullOrWhiteSpace(Checklist.ResolvedScope))
+        {
+            <MudTooltip Text="Which customer configuration these requirements came from">
+                <MudText Typo="Typo.caption">Configured for @Checklist.ResolvedScope</MudText>
+            </MudTooltip>
+        }
+    </div>
+
+    <MudTable Items="@Checklist.Items" Dense="true" Hover="true" Elevation="0" Bordered="true"
+              T="ChecklistItem">
+        <HeaderContent>
+            <MudTh Style="width:1%"></MudTh>
+            <MudTh>Document</MudTh>
+            <MudTh>Obtain from</MudTh>
+            <MudTh>File</MudTh>
+            <MudTh>Goes to</MudTh>
+            @* No width:1% here now — the labelled Upload/Replace button needs room, and
+               squeezing the column made the label wrap. *@
+            <MudTh Style="white-space:nowrap">Actions</MudTh>
+        </HeaderContent>
+        <RowTemplate Context="item">
+            <MudTd>
+                @if (item.IsSupplied)
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Small" />
+                }
+                else if (item.IsRequired)
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.RadioButtonUnchecked" Color="Color.Warning" Size="Size.Small" />
+                }
+                else
+                {
+                    <MudIcon Icon="@Icons.Material.Outlined.Circle" Color="Color.Default" Size="Size.Small" />
+                }
+            </MudTd>
+
+            <MudTd DataLabel="Document">
+                <MudText Typo="Typo.body2">@item.Name</MudText>
+                <MudText Typo="Typo.caption">
+                    @item.Code
+                    @if (!item.IsRequired)
+                    {
+                        <span> · optional</span>
+                    }
+                    @if (item.SuppliedCount > 1)
+                    {
+                        @* Shown only past one file: a four-page certificate and one where
+                           three pages failed to upload look identical otherwise. *@
+                        <span> · @item.SuppliedCount files</span>
+                    }
+                </MudText>
+            </MudTd>
+
+            <MudTd DataLabel="Obtain from">
+                <MudText Typo="Typo.caption">@(item.TypicalSource ?? "—")</MudText>
+            </MudTd>
+
+            @*
+                Every file on the requirement, each with its own controls. The actions
+                live here rather than in the Actions column because they act on one file;
+                the Actions column acts on the requirement.
+            *@
+            <MudTd DataLabel="File">
+                @if (item.IsWaived)
+                {
+                    @* The decision replaces the file, so it takes the file's place on
+                       the row rather than sitting somewhere else. *@
+                    <MudChip T="string" Size="Size.Small" Class="ma-0" Color="Color.Info"
+                             Variant="Variant.Outlined" Icon="@Icons.Material.Filled.RemoveCircleOutline">
+                        not required for this shipment
+                    </MudChip>
+                    <MudText Typo="Typo.caption" Class="d-block">
+                        @WaiverReason.Describe(item.Waiver!.Reason)
+                    </MudText>
+                    @if (!string.IsNullOrWhiteSpace(item.Waiver.Note))
+                    {
+                        <MudText Typo="Typo.caption" Class="d-block">@item.Waiver.Note</MudText>
+                    }
+                    <MudText Typo="Typo.caption" Class="d-block">
+                        @item.Waiver.WaivedBy · @item.Waiver.WaivedOn.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                    </MudText>
+                }
+                else if (item.Supplied.Count == 0)
+                {
+                    <MudText Typo="Typo.caption">not supplied</MudText>
+                }
+                else
+                {
+                    @foreach (ShipmentDocument file in item.Supplied)
+                    {
+                        <div class="d-flex align-center mb-1" style="gap:2px;">
+                            @* min-width:0 lets a long file name ellipsise instead of
+                               pushing the buttons out of the cell. *@
+                            <div class="flex-grow-1" style="min-width:0;">
+                                <MudText Typo="Typo.body2">@file.OriginalFileName</MudText>
+                                <MudText Typo="Typo.caption">
+                                    @FormatSize(file.FileSizeBytes) ·
+                                    @file.UploadedBy ·
+                                    @file.UploadedOn.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                                </MudText>
+                            </div>
+
+                            <MudTooltip Text="Preview">
+                                <MudIconButton Icon="@Icons.Material.Filled.Visibility" Size="Size.Small"
+                                               aria-label="@($"Preview {file.OriginalFileName}")"
+                                               OnClick="@(() => Preview(item, file))" />
+                            </MudTooltip>
+
+                            <MudTooltip Text="Download">
+                                <MudIconButton Icon="@Icons.Material.Filled.Download" Size="Size.Small"
+                                               Href="@($"/documents/{file.Id}?download=true")"
+                                               Target="_blank"
+                                               aria-label="@($"Download {file.OriginalFileName}")" />
+                            </MudTooltip>
+
+                            @*
+                                Preview and download are above and ungated - looking is
+                                what the User policy means. Everything that CHANGES a
+                                document sits inside Shipping, which is what lets
+                                Leadership and Global Logistics hold User without being
+                                able to touch a customer's paperwork.
+                            *@
+                            <AuthorizeView Policy="Shipping">
+                                <Authorized>
+                                    @if (PacketId is not null)
+                                    {
+                                        @* Replace targets this one file and leaves its
+                                           siblings alone — that is why it is here and
+                                           not on the row. *@
+                                        <MudFileUpload T="IBrowserFile" MaximumFileCount="1"
+                                                       Accept="@acceptAttribute"
+                                                       FilesChanged="@(f => Upload(item, f, replaces: file.Id))">
+                                            <ActivatorContent>
+                                                <MudTooltip Text="@($"Replace {file.OriginalFileName}")">
+                                                    <MudIconButton Icon="@Icons.Material.Filled.SwapHoriz"
+                                                                   Size="Size.Small"
+                                                                   Disabled="@(uploadingTypeId == item.DocumentTypeId)"
+                                                                   aria-label="@($"Replace {file.OriginalFileName}")" />
+                                                </MudTooltip>
+                                            </ActivatorContent>
+                                        </MudFileUpload>
+                                    }
+
+                                    <MudTooltip Text="Remove this file">
+                                        <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small"
+                                                       Color="Color.Error"
+                                                       aria-label="@($"Remove {file.OriginalFileName}")"
+                                                       OnClick="@(() => Remove(item, file))" />
+                                    </MudTooltip>
+                                </Authorized>
+                            </AuthorizeView>
+                        </div>
+                    }
+                }
+            </MudTd>
+
+            <MudTd DataLabel="Goes to">
+                @if (item.HasNoRecipient)
+                {
+                    @* Blocks distribution, so it is surfaced on the row rather than at send time. *@
+                    <MudTooltip Text="No recipient is configured, so this document cannot be sent">
+                        <MudChip T="string" Size="Size.Small" Class="ma-0"
+                                 Color="Color.Error" Variant="Variant.Outlined">
+                            no recipient
+                        </MudChip>
+                    </MudTooltip>
+                }
+                else
+                {
+                    @foreach (string recipient in item.Recipients)
+                    {
+                        <MudText Typo="Typo.caption" Class="d-block">@recipient</MudText>
+                    }
+                }
+            </MudTd>
+
+            <MudTd DataLabel="Actions">
+                <div class="d-flex align-center" style="gap:4px;">
+                    <AuthorizeView Policy="Shipping">
+                    <Authorized>
+                    @if (PacketId is not null)
+                    {
+                        @*
+                            One drop target per row rather than one for the whole screen.
+                            A file dropped on a shared zone would have to be assigned to a
+                            document type somehow — by a prompt, or by guessing at the file
+                            name — and both are worse than dropping it on the row it belongs
+                            to. Clicking still opens the file dialog, so the two workflows
+                            the SRS asks for are the same control.
+
+                            The file input is stretched over the activator at zero opacity;
+                            that is what makes the whole area accept a drop rather than just
+                            a button-sized target.
+                        *@
+                        @*
+                            Hidden="false" is what makes this work at all. MudFileUpload
+                            hides its input by default, and a display:none element has no
+                            box - it cannot be a drop target however it is positioned.
+                            Rendering it and then flattening it to zero opacity over the
+                            zone is the only way the whole area accepts a drop.
+
+                            The relative wrapper pins the containing block to something
+                            this file owns, so MudBlazor's internal layout is not part of
+                            the contract.
+                        *@
+                        <div style="position:relative;display:inline-block;">
+                            <MudFileUpload T="IReadOnlyList<IBrowserFile>"
+                                           FilesChanged="@(files => UploadMany(item, files))"
+                                           Accept="@acceptAttribute"
+                                           MaximumFileCount="MaxFilesPerUpload"
+                                           Hidden="false"
+                                           Class="ma-0"
+                                           InputStyle="opacity:0;position:absolute;top:0;left:0;width:100%;height:100%;cursor:pointer;z-index:2;"
+                                           @ondragenter="@(() => dragOverTypeId = item.DocumentTypeId)"
+                                           @ondragleave="@(() => dragOverTypeId = null)"
+                                           @ondragend="@(() => dragOverTypeId = null)">
+                                <ActivatorContent>
+                                    <MudTooltip Text="@(item.IsSupplied ? "Drop files here, or click to browse" : "Drop the document here, or click to browse")">
+                                        <div style="@DropZoneStyle(item)"
+                                             role="button"
+                                             aria-label="@($"{(item.IsSupplied ? "Add another file to" : "Upload")} {item.Name}. Drop files here or click to browse.")">
+                                            <MudIcon Icon="@(dragOverTypeId == item.DocumentTypeId
+                                                              ? Icons.Material.Filled.FileDownload
+                                                              : Icons.Material.Filled.Upload)"
+                                                     Size="Size.Small"
+                                                     Color="@(item.IsSupplied ? Color.Default : Color.Primary)" />
+                                            <MudText Typo="Typo.caption" Class="ml-1">
+                                                @(dragOverTypeId == item.DocumentTypeId
+                                                    ? "Drop"
+                                                    : item.IsSupplied ? "Add another" : "Upload")
+                                            </MudText>
+                                        </div>
+                                    </MudTooltip>
+                                </ActivatorContent>
+                            </MudFileUpload>
+                        </div>
+                    }
+                    </Authorized>
+                    </AuthorizeView>
+
+                    @if (uploadingTypeId == item.DocumentTypeId)
+                    {
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    }
+
+                    @*
+                        Offered only where it can do something: a required document with
+                        no file. An optional one already does not block, and a supplied
+                        one has nothing to set aside.
+                    *@
+                    @if (PacketId is not null && item.IsRequired && !item.IsSupplied)
+                    {
+                        <AuthorizeView Policy="Shipping">
+                            <Authorized>
+                                @if (item.IsWaived)
+                                {
+                                    <MudTooltip Text="Require this document again">
+                                        <MudIconButton Icon="@Icons.Material.Filled.Undo"
+                                                       Size="Size.Small"
+                                                       Disabled="@busy"
+                                                       aria-label="@($"Require {item.Name} again")"
+                                                       OnClick="@(() => Revoke(item))" />
+                                    </MudTooltip>
+                                }
+                                else
+                                {
+                                    <MudTooltip Text="Mark not required for this shipment">
+                                        <MudIconButton Icon="@Icons.Material.Filled.RemoveCircleOutline"
+                                                       Size="Size.Small"
+                                                       Disabled="@busy"
+                                                       aria-label="@($"Mark {item.Name} not required for this shipment")"
+                                                       OnClick="@(() => OpenWaiver(item))" />
+                                    </MudTooltip>
+                                }
+                            </Authorized>
+                        </AuthorizeView>
+                    }
+                </div>
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    @if (Checklist.Items.Any(i => i.HasNoRecipient && i.IsRequired))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
+            One or more required documents have no recipient configured. The packet cannot
+            be distributed until Customer Service adds them.
+        </MudAlert>
+    }
+
+    @* Instructions only for the people who can follow them. A viewer told how to drag
+       files onto a row would find no row that accepts one. *@
+    <AuthorizeView Policy="Shipping">
+        <Authorized>
+            <MudText Typo="Typo.caption" Class="d-block mt-2">
+                Drag files onto a row, or click it to browse.
+                Accepted: @string.Join(", ", Documents.AllowedExtensions) ·
+                up to @(Documents.MaxFileBytes / 1024 / 1024) MB per file ·
+                up to @MaxFilesPerUpload files at a time.
+                A document can hold several files — a multi-page certificate, or one invoice
+                per pallet. Replacing or removing a file keeps it in history.
+            </MudText>
+        </Authorized>
+        <NotAuthorized>
+            <MudText Typo="Typo.caption" Class="d-block mt-2">
+                You can see this packet and its history. Attaching, replacing and sending
+                documents is done by Shipping.
+            </MudText>
+        </NotAuthorized>
+    </AuthorizeView>
+}
+
+@*
+    Setting a requirement aside. A reason is asked for rather than optional: a waiver
+    with no reason proves only that it happened, and the list makes them countable —
+    "how often do we skip the SDS, and why" without reading every note by hand.
+*@
+<MudDialog @bind-Visible="waiverOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Not required for this shipment</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (waiving is not null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-3">
+                <b>@waiving.Name</b> will stop blocking this packet, which can then be
+                completed and sent without it. This applies to this shipment only — it
+                does not change what @CustomerLabel requires in future.
+            </MudText>
+
+            <MudSelect T="string" @bind-Value="waiverReason" Label="Reason"
+                       Variant="Variant.Outlined" Class="mb-3">
+                @foreach (string reason in WaiverReason.All)
+                {
+                    <MudSelectItem T="string" Value="@reason">@WaiverReason.Describe(reason)</MudSelectItem>
+                }
+            </MudSelect>
+
+            <MudTextField @bind-Value="waiverNote" Label="Note" Variant="Variant.Outlined"
+                          Lines="2"
+                          HelperText="Optional — a reference, a person, an agreement." />
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => waiverOpen = false)">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@busy" OnClick="@Waive">
+            Mark not required
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@* Preview uses the browser's viewer in an iframe, which handles PDFs and images
+   without a viewer component. *@
+<MudDialog @bind-Visible="previewOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.ExtraLarge, FullWidth = true })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@previewTitle</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (previewUrl is not null)
+        {
+            <iframe src="@previewUrl" style="width:100%;height:70vh;border:0;" title="@previewTitle"></iframe>
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (previewUrl is not null)
+        {
+            <MudButton Href="@($"{previewUrl}?download=true")" Target="_blank">Download</MudButton>
+        }
+        <MudButton OnClick="@(() => previewOpen = false)">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public Checklist? Checklist { get; set; }
+
+    /// <summary>Customer and ship-to, for the missing-configuration message.</summary>
+    [Parameter] public string CustomerLabel { get; set; } = "";
+
+    /// <summary>Uploading is only offered once a packet exists to attach to.</summary>
+    [Parameter] public int? PacketId { get; set; }
+
+    /// <summary>Raised after a change so the parent can rebuild the checklist.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    /// <summary>
+    /// Ceiling on one pick, not on the requirement. A requirement can accumulate more
+    /// than this across several uploads; this only stops a stray Ctrl+A in the file
+    /// dialog turning into a hundred sequential uploads on one circuit.
+    /// </summary>
+    private const int MaxFilesPerUpload = 20;
+
+    private int? uploadingTypeId;
+
+    /// <summary>Which row a file is currently hovering over, for the drop highlight.</summary>
+    private int? dragOverTypeId;
+
+    private bool previewOpen;
+    private string? previewUrl;
+    private string previewTitle = "";
+
+    private bool busy;
+    private bool waiverOpen;
+    private ChecklistItem? waiving;
+    private string waiverReason = WaiverReason.NotApplicable;
+    private string? waiverNote;
+
+    private string acceptAttribute = "";
+
+    protected override void OnInitialized() =>
+        acceptAttribute = string.Join(",", Documents.AllowedExtensions);
+
+    /// <summary>
+    /// The drop target's appearance. Dashed by convention - it is what tells someone the
+    /// area accepts a drop before they try it - and filled while a file is over it, so
+    /// the row being targeted is unambiguous when twenty are on screen.
+    /// </summary>
+    private string DropZoneStyle(ChecklistItem item)
+    {
+        bool active = dragOverTypeId == item.DocumentTypeId;
+        bool busy = uploadingTypeId == item.DocumentTypeId;
+
+        string border = active
+            ? "2px solid var(--mud-palette-primary)"
+            : item.IsSupplied
+                ? "1px dashed var(--mud-palette-lines-inputs)"
+                : "1px dashed var(--mud-palette-primary)";
+
+        return "position:relative;display:flex;align-items:center;justify-content:center;"
+             + "min-width:130px;padding:6px 10px;border-radius:4px;white-space:nowrap;"
+             + $"border:{border};"
+             + (active ? "background:var(--mud-palette-primary-hover);" : "")
+             + (busy ? "opacity:0.5;pointer-events:none;" : "cursor:pointer;");
+    }
+
+    private void Preview(ChecklistItem item, ShipmentDocument file)
+    {
+        previewUrl = $"/documents/{file.Id}";
+        previewTitle = $"{item.Name} — {file.OriginalFileName}";
+        previewOpen = true;
+    }
+
+    /// <summary>
+    /// Uploads a whole selection one at a time, reporting per file.
+    /// </summary>
+    /// <remarks>
+    /// Sequential rather than parallel on purpose: the store writes under a
+    /// millisecond-stamped name and refuses to overwrite, so two concurrent writes for
+    /// the same document type could collide and fail the pair.
+    /// </remarks>
+    private async Task UploadMany(ChecklistItem item, IReadOnlyList<IBrowserFile>? files)
+    {
+        // A drop fires this, and dragleave does not fire reliably once the file has been
+        // released. Clearing here rather than there is what stops a row staying
+        // highlighted after the drop.
+        dragOverTypeId = null;
+
+        if (files is null || files.Count == 0 || PacketId is null)
+        {
+            return;
+        }
+
+        uploadingTypeId = item.DocumentTypeId;
+
+        int uploaded = 0;
+
+        try
+        {
+            foreach (IBrowserFile file in files)
+            {
+                if (await UploadOneAsync(item, file, replaces: null))
+                {
+                    uploaded++;
+                }
+            }
+        }
+        finally
+        {
+            uploadingTypeId = null;
+        }
+
+        if (uploaded > 0)
+        {
+            // One message for the batch. Per-file success on a twelve-page scan would
+            // bury the screen in snackbars; per-file FAILURES are still reported
+            // individually, because those need acting on.
+            Snackbar.Add(
+                uploaded == 1
+                    ? $"{item.Name} uploaded."
+                    : $"{uploaded} files uploaded to {item.Name}.",
+                Severity.Success);
+
+            await Changed.InvokeAsync();
+        }
+    }
+
+    /// <summary>Replaces one file in place, leaving the rest of the requirement alone.</summary>
+    private async Task Upload(ChecklistItem item, IBrowserFile? file, int replaces)
+    {
+        if (file is null || PacketId is null)
+        {
+            return;
+        }
+
+        uploadingTypeId = item.DocumentTypeId;
+
+        try
+        {
+            if (await UploadOneAsync(item, file, replaces))
+            {
+                Snackbar.Add($"{item.Name} — {file.Name} replaced the previous file.", Severity.Success);
+                await Changed.InvokeAsync();
+            }
+        }
+        finally
+        {
+            uploadingTypeId = null;
+        }
+    }
+
+    private async Task<bool> UploadOneAsync(ChecklistItem item, IBrowserFile file, int? replaces)
+    {
+        try
+        {
+            // OpenReadStream needs an explicit ceiling; without it Blazor caps at 512 KB
+            // and silently truncates a scanned PDF.
+            await using Stream content = file.OpenReadStream(Documents.MaxFileBytes);
+
+            UploadResult result = await Documents.UploadAsync(
+                PacketId!.Value, item.DocumentTypeId, file.Name, content, file.Size,
+                await CurrentUserAsync(), replaces);
+
+            if (result.Ok)
+            {
+                return true;
+            }
+
+            // Validation comes back as a message, so the technician is told what to fix
+            // rather than seeing a generic failure. Named, because in a batch it is not
+            // otherwise obvious which file was refused.
+            Snackbar.Add($"{file.Name}: {result.Error ?? "not accepted."}", Severity.Warning);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Upload of {FileName} failed for packet {PacketId}, type {TypeId}.",
+                file.Name, PacketId, item.DocumentTypeId);
+            Snackbar.Add($"{file.Name} could not be uploaded. The error has been logged.", Severity.Error);
+            return false;
+        }
+    }
+
+    private async Task Remove(ChecklistItem item, ShipmentDocument file)
+    {
+        try
+        {
+            await Documents.RemoveAsync(file.Id, await CurrentUserAsync());
+            Snackbar.Add($"{file.OriginalFileName} removed from {item.Name}.", Severity.Success);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not remove document {DocumentId}.", file.Id);
+            Snackbar.Add("Could not remove that document. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private void OpenWaiver(ChecklistItem item)
+    {
+        waiving = item;
+        waiverReason = WaiverReason.NotApplicable;
+        waiverNote = null;
+        waiverOpen = true;
+    }
+
+    private async Task Waive()
+    {
+        if (waiving is null || PacketId is null || busy)
+        {
+            return;
+        }
+
+        busy = true;
+
+        try
+        {
+            WaiverResult result = await Waivers.WaiveAsync(
+                PacketId.Value, waiving.DocumentTypeId, waiverReason, waiverNote,
+                await CurrentUserAsync());
+
+            if (!result.Ok)
+            {
+                Snackbar.Add(result.Error, Severity.Warning, c => c.RequireInteraction = true);
+                return;
+            }
+
+            Snackbar.Add($"{waiving.Name} marked not required for this shipment.", Severity.Success);
+            waiverOpen = false;
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not waive {TypeId} on packet {PacketId}.",
+                waiving.DocumentTypeId, PacketId);
+            Snackbar.Add("Could not save that. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Revoke(ChecklistItem item)
+    {
+        if (PacketId is null || busy)
+        {
+            return;
+        }
+
+        busy = true;
+
+        try
+        {
+            WaiverResult result = await Waivers.RevokeAsync(
+                PacketId.Value, item.DocumentTypeId, await CurrentUserAsync());
+
+            if (!result.Ok)
+            {
+                Snackbar.Add(result.Error, Severity.Warning);
+                return;
+            }
+
+            Snackbar.Add($"{item.Name} is required again.", Severity.Success);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not restore {TypeId} on packet {PacketId}.",
+                item.DocumentTypeId, PacketId);
+            Snackbar.Add("Could not save that. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task<string> CurrentUserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        // UploadedBy is the audit trail; never write it blank.
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes / 1024.0 / 1024.0:0.#} MB"
+    };
+}

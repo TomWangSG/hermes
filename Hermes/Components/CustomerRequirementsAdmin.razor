@@ -1,0 +1,630 @@
+@using Hermes.EFModels
+@using Hermes.Modules.Services
+
+@inject ICustomerConfigService Config
+@inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject ILogger<CustomerRequirementsAdmin> Logger
+
+@*
+    Maintains which documents a customer needs and who receives each one.
+
+    A component rather than a page so the Admin screen can host it as one tab among
+    several — the document-type catalogue is the next one to slot in beside it.
+*@
+
+<MudText Typo="Typo.body2" Class="mb-4">
+    Choose which documents a customer needs and who receives each one. Nothing is ever
+    deleted — removing a requirement or a recipient deactivates it, so historical packets
+    stay readable.
+</MudText>
+
+<MudPaper Class="pa-4 mb-4" Elevation="1">
+    @*
+        One flex row, and every control the same height. HelperText on only some of the
+        fields was what threw the row out of alignment: a field that reserves space for
+        helper text is taller than one that does not, so their boxes land on different
+        baselines. The guidance now lives on a single line underneath.
+    *@
+    <div class="d-flex flex-wrap align-center" style="gap:12px;">
+        <MudTextField @bind-Value="custNum" Label="Customer number"
+                      Variant="Variant.Outlined" Margin="Margin.Dense"
+                      Immediate="true" Placeholder="9033502"
+                      Style="min-width:220px;" />
+
+        <MudTextField @bind-Value="custSeqText" Label="Ship-to"
+                      Variant="Variant.Outlined" Margin="Margin.Dense"
+                      Immediate="true" Placeholder="1"
+                      Style="width:120px;" />
+
+        <MudTextField @bind-Value="siteRef" Label="Site"
+                      Variant="Variant.Outlined" Margin="Margin.Dense"
+                      Immediate="true" Placeholder="ECD"
+                      Style="width:120px;" />
+
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Search"
+                   Disabled="@(isBusy || string.IsNullOrWhiteSpace(custNum))"
+                   OnClick="@Load">
+            Load configuration
+        </MudButton>
+
+        @if (scope is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Info" Class="ma-0">
+                @scope.Describe()
+            </MudChip>
+        }
+    </div>
+
+    <MudText Typo="Typo.caption" Class="d-block mt-2">
+        Leave <strong>Ship-to</strong> or <strong>Site</strong> blank to configure every
+        ship-to or every site. Blank means all, not zero.
+    </MudText>
+
+    @if (configuredScopes.Count > 0)
+    {
+        <MudDivider Class="my-3" />
+
+        <div class="d-flex flex-wrap align-center mb-2" style="gap:12px;">
+            <MudText Typo="Typo.subtitle2">Already configured</MudText>
+            <MudSpacer />
+            @if (configuredScopes.Any(s => s.IsRemoved))
+            {
+                @* Removed scopes are hidden by default so Remove behaves as expected,
+                   but they are never gone — this reveals them so they can be reopened. *@
+                <MudSwitch T="bool" @bind-Value="showRemoved" Color="Color.Default" Dense="true"
+                           Label="@($"Show removed ({configuredScopes.Count(s => s.IsRemoved)})")" />
+            }
+        </div>
+
+        <MudTable Items="@VisibleScopes" Dense="true" Hover="true" Elevation="0" Bordered="true"
+                  T="ConfigScopeSummary" RowsPerPage="10">
+            <HeaderContent>
+                <MudTh Style="width:1%"></MudTh>
+                <MudTh>Customer</MudTh>
+                <MudTh>Ship-to</MudTh>
+                <MudTh>Site</MudTh>
+                <MudTh Style="text-align:right">Required</MudTh>
+                <MudTh Style="text-align:right">Optional</MudTh>
+                <MudTh Style="text-align:right">Recipients</MudTh>
+                <MudTh Style="width:1%"></MudTh>
+            </HeaderContent>
+            <RowTemplate Context="summary">
+                <MudTd>
+                    @if (!summary.IsRemoved)
+                    {
+                        <MudTooltip Text="Remove this configuration. Deactivates every document and recipient in it; nothing is deleted.">
+                            <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline"
+                                           Size="Size.Small" Color="Color.Error"
+                                           aria-label="Remove this configuration"
+                                           OnClick="@(() => BeginRemoveScope(summary))" />
+                        </MudTooltip>
+                    }
+                </MudTd>
+
+                <MudTd DataLabel="Customer">
+                    @summary.Scope.CustNum
+                    @if (summary.IsRemoved)
+                    {
+                        <MudChip T="string" Size="Size.Small" Class="ma-0 ml-2"
+                                 Color="Color.Default" Variant="Variant.Outlined">removed</MudChip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="Ship-to">@(summary.Scope.CustSeq?.ToString() ?? "all")</MudTd>
+                <MudTd DataLabel="Site">
+                    @(string.IsNullOrWhiteSpace(summary.Scope.SiteRef) ? "all" : summary.Scope.SiteRef)
+                </MudTd>
+                <MudTd DataLabel="Required" Style="text-align:right">@summary.RequiredDocuments</MudTd>
+                <MudTd DataLabel="Optional" Style="text-align:right">@summary.OptionalDocuments</MudTd>
+                <MudTd DataLabel="Recipients" Style="text-align:right">
+                    @if (summary.RequiredDocuments > 0 && summary.Recipients == 0)
+                    {
+                        @* Requirements with nobody to send to cannot be distributed, and
+                           that is invisible from the scope alone. *@
+                        <MudTooltip Text="Documents are required but no recipients are configured, so nothing can be sent">
+                            <MudChip T="string" Size="Size.Small" Class="ma-0"
+                                     Color="Color.Error" Variant="Variant.Outlined">0</MudChip>
+                        </MudTooltip>
+                    }
+                    else
+                    {
+                        @summary.Recipients
+                    }
+                </MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                               OnClick="@(() => LoadScope(summary.Scope))">
+                        Open
+                    </MudButton>
+                </MudTd>
+            </RowTemplate>
+            <PagerContent>
+                <MudTablePager PageSizeOptions="@(new[] { 10, 25, 50 })"
+                               InfoFormat="{first_item}-{last_item} of {all_items}" />
+            </PagerContent>
+        </MudTable>
+    }
+</MudPaper>
+
+@if (isBusy)
+{
+    <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-4" />
+}
+
+@if (rows is not null && scope is not null)
+{
+    <MudPaper Class="pa-4 mb-4" Elevation="1">
+        @* MudChip carries default margins; ma-0 plus an explicit gap keeps it on the
+           same baseline as the heading instead of nudging it down. *@
+        <div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
+            <MudText Typo="Typo.subtitle1">Documents</MudText>
+            <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Primary">
+                @rows.Count(r => r.IsConfigured && r.IsActive) included of @rows.Count available
+            </MudChip>
+        </div>
+
+        <MudTable Items="@rows" Dense="true" Hover="true" Elevation="0" Bordered="true"
+                  GroupBy="@groupDefinition" T="ConfigRow">
+            <HeaderContent>
+                @* "Include" rather than "Needed": next to a Required column, two
+                   near-synonyms would be ambiguous. Include = is this document part of
+                   the customer's configuration at all. *@
+                <MudTh Style="width:1%">Include</MudTh>
+                <MudTh>Document</MudTh>
+                <MudTh Style="width:1%">Required</MudTh>
+                <MudTh>Recipients for this document</MudTh>
+            </HeaderContent>
+            <GroupHeaderTemplate Context="group">
+                <MudTh Class="mud-table-cell-custom-group" colspan="4">
+                    <MudText Typo="Typo.caption">Obtain from: @group.Key</MudText>
+                </MudTh>
+            </GroupHeaderTemplate>
+            @* Header/row column counts must stay in step; the group header spans all four. *@
+            <RowTemplate Context="row">
+                <MudTd>
+                    <MudCheckBox T="bool"
+                                 Value="@(row.IsConfigured && row.IsActive)"
+                                 ValueChanged="@(v => ToggleInclude(row, v))"
+                                 Color="Color.Primary" Dense="true" />
+                </MudTd>
+
+                <MudTd DataLabel="Document">
+                    <MudText Typo="Typo.body2">@row.Name</MudText>
+                    <MudText Typo="Typo.caption">@row.Code</MudText>
+                </MudTd>
+
+                <MudTd DataLabel="Required">
+                    @if (row.IsConfigured && row.IsActive)
+                    {
+                        @* Required blocks sending; optional does not. *@
+                        <MudSwitch T="bool"
+                                   Value="@row.IsRequired"
+                                   ValueChanged="@(v => ToggleRequired(row, v))"
+                                   Color="Color.Warning" Dense="true"
+                                   Label="@(row.IsRequired ? "Required" : "Optional")" />
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.caption">—</MudText>
+                    }
+                </MudTd>
+
+                <MudTd DataLabel="Recipients">
+                    <div class="d-flex flex-wrap align-center" style="gap:6px;">
+                        @foreach (ConfigContact contact in row.Contacts.Where(c => c.IsActive))
+                        {
+                            <MudChip T="string" Size="Size.Small" Class="ma-0"
+                                     OnClose="@(() => RemoveContact(contact))"
+                                     Color="@(contact.RecipientType == RecipientType.To ? Color.Default : Color.Info)">
+                                @contact.Email@(contact.RecipientType == RecipientType.To ? "" : $" ({contact.RecipientType})")
+                            </MudChip>
+                        }
+
+                        @if (row.IsConfigured && row.IsActive)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text"
+                                       StartIcon="@Icons.Material.Filled.Add"
+                                       OnClick="@(() => BeginAddContact(row.DocumentTypeId, row.Name))">
+                                Add recipient
+                            </MudButton>
+                        }
+                        else if (row.Contacts.Count(c => c.IsActive) == 0)
+                        {
+                            <MudText Typo="Typo.caption">—</MudText>
+                        }
+                    </div>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    </MudPaper>
+
+    <MudPaper Class="pa-4" Elevation="1">
+        <MudText Typo="Typo.subtitle1" Class="mb-1">Receives every document</MudText>
+        <MudText Typo="Typo.body2" Class="mb-3">
+            These recipients get the whole packet regardless of document type — the
+            equivalent of Syteline's <em>"Email all Shipping Docs, cert, &amp; invoice to:"</em>
+            attribute.
+        </MudText>
+
+        <div class="d-flex flex-wrap align-center" style="gap:8px;">
+            @foreach (ConfigContact contact in catchAll.Where(c => c.IsActive))
+            {
+                <MudChip T="string" Size="Size.Small" Class="ma-0" Color="Color.Secondary"
+                         OnClose="@(() => RemoveContact(contact))">
+                    @contact.Email@(contact.RecipientType == RecipientType.To ? "" : $" ({contact.RecipientType})")
+                </MudChip>
+            }
+
+            <MudButton Size="Size.Small" Variant="Variant.Text"
+                       StartIcon="@Icons.Material.Filled.Add"
+                       OnClick="@(() => BeginAddContact(null, "every document"))">
+                Add recipient
+            </MudButton>
+        </div>
+    </MudPaper>
+}
+
+@* Removing a whole scope affects every document and recipient in it, so it is confirmed
+   rather than acted on immediately. *@
+<MudDialog @bind-Visible="removeScopeOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true })">
+    <TitleContent>
+        <div class="d-flex align-center" style="gap:8px;">
+            <MudIcon Icon="@Icons.Material.Filled.Warning" Color="Color.Error" />
+            <MudText Typo="Typo.h6">Are you sure you want to remove this row?</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (removeTarget is not null)
+        {
+            <MudText Typo="Typo.body1" Class="mb-3">
+                <strong>@removeTarget.Scope.Describe()</strong>
+            </MudText>
+
+            <MudText Typo="Typo.body2" Class="mb-3">
+                Removing it deactivates
+                <strong>@removeTarget.RequiredDocuments</strong> required and
+                <strong>@removeTarget.OptionalDocuments</strong> optional document@(removeTarget.OptionalDocuments == 1 ? "" : "s"),
+                and <strong>@removeTarget.Recipients</strong> recipient@(removeTarget.Recipients == 1 ? "" : "s").
+                Shipments for this customer will no longer show a document checklist.
+            </MudText>
+
+            <MudAlert Severity="Severity.Info" Dense="true">
+                Nothing is deleted. Historical packets keep referencing these rows, and the
+                row can be reopened and re-enabled at any time via <em>Show removed</em>.
+            </MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@CancelRemoveScope">Cancel</MudButton>
+        <MudButton Color="Color.Error" Variant="Variant.Filled"
+                   StartIcon="@Icons.Material.Filled.DeleteOutline"
+                   OnClick="@CommitRemoveScope">
+            Yes, remove it
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+<MudDialog @bind-Visible="addContactOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Add recipient for @addContactLabel</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="newEmail" Label="Email address" Variant="Variant.Outlined"
+                      Immediate="true" Class="mb-3" />
+        <MudTextField @bind-Value="newContactName" Label="Contact name (optional)"
+                      Variant="Variant.Outlined" Class="mb-3" />
+        <MudSelect T="string" @bind-Value="newRecipientType" Label="Send as" Variant="Variant.Outlined">
+            <MudSelectItem Value="@RecipientType.To">To</MudSelectItem>
+            <MudSelectItem Value="@RecipientType.Cc">CC</MudSelectItem>
+            <MudSelectItem Value="@RecipientType.Bcc">BCC</MudSelectItem>
+        </MudSelect>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => addContactOpen = false)">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   Disabled="@string.IsNullOrWhiteSpace(newEmail)"
+                   OnClick="@CommitAddContact">
+            Add
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private string? custNum;
+    private string? custSeqText;
+    private string? siteRef;
+
+    private ConfigScope? scope;
+    private List<ConfigRow>? rows;
+    private List<ConfigContact> catchAll = [];
+    private List<ConfigScopeSummary> configuredScopes = [];
+    private bool isBusy;
+
+    private bool showRemoved;
+    private bool removeScopeOpen;
+    private ConfigScopeSummary? removeTarget;
+
+    private bool addContactOpen;
+    private int? addContactTypeId;
+    private string addContactLabel = "";
+    private string? newEmail;
+    private string? newContactName;
+    private string newRecipientType = RecipientType.To;
+
+    private readonly TableGroupDefinition<ConfigRow> groupDefinition = new()
+    {
+        Selector = row => row.TypicalSource ?? "Other",
+        Indentation = false,
+        Expandable = false
+    };
+
+    /// <summary>Removed scopes are hidden unless asked for, so Remove behaves as expected.</summary>
+    private IEnumerable<ConfigScopeSummary> VisibleScopes =>
+        showRemoved ? configuredScopes : configuredScopes.Where(s => !s.IsRemoved);
+
+    protected override async Task OnInitializedAsync() => await RefreshScopesAsync();
+
+    /// <summary>
+    /// Re-reads from the database. Called by the Admin page after a bulk import, which
+    /// writes the same rows this screen lists.
+    /// </summary>
+    public async Task RefreshAsync()
+    {
+        await ReloadRowsAsync();
+
+        // ReloadRowsAsync returns early when no scope is open, so the scope list still
+        // has to be refreshed in its own right.
+        if (scope is null)
+        {
+            await RefreshScopesAsync();
+        }
+
+        StateHasChanged();
+    }
+
+    private void BeginRemoveScope(ConfigScopeSummary summary)
+    {
+        removeTarget = summary;
+        removeScopeOpen = true;
+    }
+
+    private void CancelRemoveScope()
+    {
+        removeScopeOpen = false;
+        removeTarget = null;
+    }
+
+    private async Task CommitRemoveScope()
+    {
+        if (removeTarget is null)
+        {
+            return;
+        }
+
+        ConfigScope target = removeTarget.Scope;
+
+        try
+        {
+            int affected = await Config.RemoveScopeAsync(target, await UserAsync());
+            removeScopeOpen = false;
+
+            Snackbar.Add(
+                $"Removed configuration for {target.Describe()} ({affected} row(s) deactivated).",
+                Severity.Success);
+
+            // If the scope currently open is the one just removed, reload it so the
+            // document list reflects reality rather than showing stale checkboxes.
+            if (scope is not null && scope == target)
+            {
+                await ReloadRowsAsync();
+            }
+            else
+            {
+                await RefreshScopesAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not remove configuration for {Scope}.", target.Describe());
+            Snackbar.Add("Could not remove that configuration. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            removeTarget = null;
+        }
+    }
+
+    private async Task RefreshScopesAsync()
+    {
+        try
+        {
+            configuredScopes = (await Config.ListConfiguredScopesAsync()).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not list configured scopes.");
+        }
+    }
+
+    private async Task LoadScope(ConfigScope existing)
+    {
+        custNum = existing.CustNum;
+        custSeqText = existing.CustSeq?.ToString();
+        siteRef = existing.SiteRef;
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        if (string.IsNullOrWhiteSpace(custNum))
+        {
+            return;
+        }
+
+        // A blank ship-to means "all ship-tos" rather than zero, so parse rather than
+        // defaulting — 0 would be a real, different ship-to.
+        int? seq = null;
+        if (!string.IsNullOrWhiteSpace(custSeqText))
+        {
+            if (!int.TryParse(custSeqText, out int parsed))
+            {
+                Snackbar.Add("Ship-to must be a number, or blank for all ship-tos.", Severity.Warning);
+                return;
+            }
+            seq = parsed;
+        }
+
+        isBusy = true;
+        try
+        {
+            scope = new ConfigScope(custNum.Trim(), seq,
+                string.IsNullOrWhiteSpace(siteRef) ? null : siteRef.Trim());
+            rows = (await Config.LoadAsync(scope)).ToList();
+            catchAll = (await Config.LoadCatchAllContactsAsync(scope)).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load configuration for {CustNum}.", custNum);
+            Snackbar.Add("Could not load that configuration. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task ToggleInclude(ConfigRow row, bool included)
+    {
+        if (scope is null)
+        {
+            return;
+        }
+
+        try
+        {
+            ConfigChangeResult result = await Config.SetRequirementAsync(
+                scope, row.DocumentTypeId, included, row.IsRequired, await UserAsync());
+
+            if (!result.Ok)
+            {
+                // Kept on screen rather than fading: the explanation says what to do
+                // instead, and four seconds is not long enough to read it.
+                Snackbar.Add(result.Error, Severity.Warning, config => config.RequireInteraction = true);
+
+                // Nothing was saved, so the switch is now lying about the stored state.
+                await ReloadRowsAsync();
+                return;
+            }
+
+            Snackbar.Add(
+                included ? $"{row.Name} added to this customer." : $"{row.Name} removed from this customer.",
+                Severity.Success);
+            await ReloadRowsAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not change requirement {DocumentTypeId}.", row.DocumentTypeId);
+            Snackbar.Add("Could not save that change. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private async Task ToggleRequired(ConfigRow row, bool required)
+    {
+        if (scope is null)
+        {
+            return;
+        }
+
+        try
+        {
+            ConfigChangeResult result = await Config.SetRequirementAsync(
+                scope, row.DocumentTypeId, configured: true, required, await UserAsync());
+
+            if (!result.Ok)
+            {
+                Snackbar.Add(result.Error, Severity.Warning, config => config.RequireInteraction = true);
+            }
+
+            // Either way: on refusal the switch has to snap back to what is stored, and
+            // on success the row's counts change.
+            await ReloadRowsAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not change the required flag for {DocumentTypeId}.", row.DocumentTypeId);
+            Snackbar.Add("Could not save that change. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private void BeginAddContact(int? documentTypeId, string label)
+    {
+        addContactTypeId = documentTypeId;
+        addContactLabel = label;
+        newEmail = null;
+        newContactName = null;
+        newRecipientType = RecipientType.To;
+        addContactOpen = true;
+    }
+
+    private async Task CommitAddContact()
+    {
+        if (scope is null || string.IsNullOrWhiteSpace(newEmail))
+        {
+            return;
+        }
+
+        try
+        {
+            await Config.AddContactAsync(
+                scope, addContactTypeId, newEmail, newContactName, newRecipientType, await UserAsync());
+
+            addContactOpen = false;
+            Snackbar.Add($"Added {newEmail.Trim()}.", Severity.Success);
+            await ReloadRowsAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not add recipient {Email}.", newEmail);
+            Snackbar.Add("Could not add that recipient. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private async Task RemoveContact(ConfigContact contact)
+    {
+        try
+        {
+            await Config.DeactivateContactAsync(contact.Id, await UserAsync());
+            Snackbar.Add($"Removed {contact.Email}.", Severity.Success);
+            await ReloadRowsAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not remove recipient {ContactId}.", contact.Id);
+            Snackbar.Add("Could not remove that recipient. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private async Task ReloadRowsAsync()
+    {
+        if (scope is null)
+        {
+            return;
+        }
+
+        rows = (await Config.LoadAsync(scope)).ToList();
+        catchAll = (await Config.LoadCatchAllContactsAsync(scope)).ToList();
+        await RefreshScopesAsync();
+    }
+
+    private async Task<string> UserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        // ModifiedBy is the audit trail; never write it blank.
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+}

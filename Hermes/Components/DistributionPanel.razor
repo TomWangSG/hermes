@@ -1,0 +1,437 @@
+@using Hermes.EFModels
+@using Hermes.Modules.Distribution
+@using Hermes.Modules.Services
+
+@inject IDistributionService Distribution
+@inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject ILogger<DistributionPanel> Logger
+
+@*
+    Sending the packet to the customer.
+
+    Recipients are configured per document, so one packet usually becomes several mails:
+    a quality contact set up for the certificate must not receive the commercial invoice.
+    The screen shows that fan-out before the send rather than after, because it is the
+    part a technician cannot predict from the checklist above.
+*@
+
+<div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
+    <MudText Typo="Typo.subtitle1">Send to customer</MudText>
+
+    @if (plan is not null && plan.CanSend)
+    {
+        <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Primary">
+            @plan.Messages.Count message@(plan.Messages.Count == 1 ? "" : "s") ·
+            @RecipientCount recipient@(RecipientCount == 1 ? "" : "s") ·
+            @FormatSize(plan.TotalBytes)
+        </MudChip>
+    }
+
+    <MudSpacer />
+
+    @if (history.Count > 0)
+    {
+        <MudText Typo="Typo.caption">
+            @BatchCount of @Distribution.MaxSendAttempts sends used
+        </MudText>
+    }
+</div>
+
+@if (Distribution.RedirectingTo is string redirect)
+{
+    @* Never let a tester believe a customer was mailed. *@
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" Icon="@Icons.Material.Filled.Science">
+        <b>Test environment.</b> Mail is redirected to <b>@redirect</b> — no customer
+        receives anything. The send history still records the intended recipients.
+    </MudAlert>
+}
+
+@if (loading)
+{
+    <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-3" />
+}
+else if (plan is null)
+{
+    <MudText Typo="Typo.body2">Nothing to send yet.</MudText>
+}
+else if (!plan.CanSend)
+{
+    <MudAlert Severity="@(AlreadySent ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-3">
+        @plan.Blocked
+    </MudAlert>
+}
+else
+{
+    @if (plan.IsOversizedWarning)
+    {
+        @* Warned, not blocked: only the technician knows whether the scan can be redone
+           smaller or whether the customer simply needs a large packet. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+            One message is over @FormatSize(Distribution.WarnAttachmentBytes) of attachments.
+            Large mails are more likely to be rejected by the customer's mail system.
+        </MudAlert>
+    }
+
+    @if (plan.UnroutedDocumentCodes.Count > 0)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+            No recipient is configured for
+            <b>@string.Join(", ", plan.UnroutedDocumentCodes)</b>, so
+            @(plan.UnroutedDocumentCodes.Count == 1 ? "it will not be sent" : "they will not be sent").
+            Ask Customer Service to add one.
+        </MudAlert>
+    }
+
+    <MudTable Items="@plan.Messages" Dense="true" Hover="true" Elevation="0" Bordered="true"
+              T="DistributionMessage" Class="mb-3">
+        <HeaderContent>
+            <MudTh>Goes to</MudTh>
+            <MudTh>Documents</MudTh>
+            <MudTh>Attachments</MudTh>
+            <MudTh Style="text-align:right">Size</MudTh>
+        </HeaderContent>
+        <RowTemplate Context="message">
+            <MudTd DataLabel="Goes to">
+                @foreach (ChecklistRecipient recipient in message.Recipients)
+                {
+                    <MudText Typo="Typo.body2" Class="d-block">
+                        @recipient.Email
+                        @if (recipient.RecipientType != RecipientType.To)
+                        {
+                            @* Shown only for CC and BCC. Labelling the common case adds
+                               noise to every row and tells the reader nothing. *@
+                            <MudChip T="string" Size="Size.Small" Class="ma-0 ml-1"
+                                     Variant="Variant.Outlined"
+                                     Color="@(recipient.RecipientType == RecipientType.Bcc ? Color.Warning : Color.Info)">
+                                @recipient.RecipientType
+                            </MudChip>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(recipient.ContactName))
+                        {
+                            <MudText Typo="Typo.caption" Class="d-inline"> · @recipient.ContactName</MudText>
+                        }
+                    </MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Documents">
+                @* Not named "code" — @code is the Razor directive and the compiler
+                   reads it as one wherever it appears. *@
+                @foreach (string documentCode in message.DocumentCodes)
+                {
+                    <MudChip T="string" Size="Size.Small" Class="ma-0 mr-1" Variant="Variant.Outlined">@documentCode</MudChip>
+                }
+            </MudTd>
+            <MudTd DataLabel="Attachments">
+                @foreach (ShipmentDocument document in message.Documents)
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">@document.OriginalFileName</MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Size" Style="text-align:right;white-space:nowrap">
+                <MudText Typo="Typo.caption">@FormatSize(message.TotalBytes)</MudText>
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    <AuthorizeView Policy="Shipping">
+        <Authorized>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Send"
+                       Disabled="@sending"
+                       OnClick="@(() => confirmOpen = true)">
+                @(sending ? "Sending…" : $"Send {plan.Messages.Count} message{(plan.Messages.Count == 1 ? "" : "s")}")
+            </MudButton>
+        </Authorized>
+        <NotAuthorized>
+            @* Customer Service can see what would go out but does not send it. *@
+            <MudAlert Severity="Severity.Info" Dense="true">
+                Sending is done by Shipping. You can see what would be sent, but not send it.
+            </MudAlert>
+        </NotAuthorized>
+    </AuthorizeView>
+
+    @if (sending)
+    {
+        <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-3" />
+    }
+}
+
+@if (history.Count > 0)
+{
+    <MudDivider Class="my-4" />
+
+    <MudText Typo="Typo.subtitle2" Class="mb-2">Send history</MudText>
+
+    <MudTable Items="@history" Dense="true" Hover="true" Elevation="0" Bordered="true"
+              T="EmailSend">
+        <HeaderContent>
+            <MudTh Style="width:1%">Send</MudTh>
+            <MudTh>When</MudTh>
+            <MudTh>By</MudTh>
+            <MudTh>To</MudTh>
+            <MudTh>Attachments</MudTh>
+            <MudTh>Result</MudTh>
+        </HeaderContent>
+        <RowTemplate Context="send">
+            <MudTd DataLabel="Send">
+                <MudText Typo="Typo.caption">@send.SendBatch</MudText>
+            </MudTd>
+            <MudTd DataLabel="When">
+                <MudText Typo="Typo.caption">
+                    @send.SentOn.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                </MudText>
+            </MudTd>
+            <MudTd DataLabel="By">
+                <MudText Typo="Typo.caption">@send.SentBy</MudText>
+            </MudTd>
+            <MudTd DataLabel="To">
+                @foreach (EmailRecipient recipient in send.Recipients)
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">@recipient.EmailAddress</MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Attachments">
+                @foreach (EmailSendDocument attached in send.Documents)
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">
+                        @(attached.Document?.OriginalFileName ?? "(removed)")
+                    </MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Result">
+                <MudChip T="string" Size="Size.Small" Class="ma-0"
+                         Color="@(send.Status == SendStatus.Sent ? Color.Success : Color.Error)">
+                    @send.Status
+                </MudChip>
+                @if (!string.IsNullOrWhiteSpace(send.ErrorMessage))
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">@send.ErrorMessage</MudText>
+                }
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    @* Deliberately not "the relay accepted it": EmailAPI answers 200 even when the SMTP
+       send throws, so that is more than Hermes actually knows. *@
+    <MudText Typo="Typo.caption" Class="d-block mt-2">
+        Sent means the email service accepted the request. Delivery is not confirmed.
+    </MudText>
+}
+
+@*
+    The confirmation restates exactly who gets what. Sending documents to the wrong
+    customer contact is not undoable, so the last thing on screen before it happens is
+    the list of addresses.
+*@
+<MudDialog @bind-Visible="confirmOpen"
+           Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Medium, FullWidth = true })">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Send this packet?</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (plan is not null)
+        {
+            @if (Distribution.RedirectingTo is string confirmRedirect)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+                    Redirected to <b>@confirmRedirect</b> — the addresses below will not
+                    receive anything.
+                </MudAlert>
+            }
+
+            <MudText Typo="Typo.body2" Class="mb-3">
+                @plan.Messages.Count separate message@(plan.Messages.Count == 1 ? "" : "s")
+                will be sent, because recipients are configured per document.
+            </MudText>
+
+            <MudList T="string" Dense="true">
+                @foreach (DistributionMessage message in plan.Messages)
+                {
+                    <MudListItem T="string" Icon="@Icons.Material.Filled.Email">
+                        @* Grouped by header. A blind-copied address is the one thing a
+                           technician most needs to see before pressing send. *@
+                        <MudText Typo="Typo.body2">
+                            @string.Join(", ", message.To.Select(r => r.Email))
+                        </MudText>
+                        @if (message.Cc.Count > 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">
+                                CC: @string.Join(", ", message.Cc.Select(r => r.Email))
+                            </MudText>
+                        }
+                        @if (message.Bcc.Count > 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="d-block">
+                                BCC: @string.Join(", ", message.Bcc.Select(r => r.Email))
+                            </MudText>
+                        }
+                        <MudText Typo="Typo.caption">
+                            @string.Join(", ", message.Documents.Select(d => d.OriginalFileName))
+                            · @FormatSize(message.TotalBytes)
+                        </MudText>
+                    </MudListItem>
+                }
+            </MudList>
+
+            @if (plan.IsOversizedWarning)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
+                    One message is over @FormatSize(Distribution.WarnAttachmentBytes).
+                </MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => confirmOpen = false)">Cancel</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Send"
+                   Disabled="@sending"
+                   OnClick="@Send">
+            Send
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int? PacketId { get; set; }
+
+    /// <summary>
+    /// Not read directly — it is here so the panel re-plans whenever an upload or
+    /// removal changes what is supplied.
+    /// </summary>
+    [Parameter] public Checklist? Checklist { get; set; }
+
+    /// <summary>Raised after a send so the parent can refresh the packet status.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private DistributionPlan? plan;
+    private IReadOnlyList<EmailSend> history = [];
+    private bool loading;
+    private bool sending;
+    private bool confirmOpen;
+
+    private int? loadedFor;
+    private object? loadedChecklist;
+
+    private int RecipientCount =>
+        plan?.Messages.Sum(m => m.Recipients.Count) ?? 0;
+
+    private int BatchCount =>
+        history.Select(s => s.SendBatch).Distinct().Count();
+
+    /// <summary>A packet at its send limit is a success, not a problem to warn about.</summary>
+    private bool AlreadySent =>
+        history.Count > 0 && history.Any(s => s.Status == SendStatus.Sent);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (PacketId is null)
+        {
+            plan = null;
+            history = [];
+            return;
+        }
+
+        // Re-plan when the packet changes OR when the checklist was rebuilt, since an
+        // upload changes what would be sent. Comparing the reference is enough: the
+        // parent replaces the object rather than mutating it.
+        if (loadedFor == PacketId && ReferenceEquals(loadedChecklist, Checklist))
+        {
+            return;
+        }
+
+        loadedFor = PacketId;
+        loadedChecklist = Checklist;
+
+        await ReloadAsync();
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (PacketId is null)
+        {
+            return;
+        }
+
+        loading = true;
+
+        try
+        {
+            plan = await Distribution.PlanAsync(PacketId.Value);
+            history = await Distribution.HistoryAsync(PacketId.Value);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not work out what to send for packet {PacketId}.", PacketId);
+            plan = null;
+            Snackbar.Add("Could not work out what to send. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task Send()
+    {
+        if (PacketId is null || sending)
+        {
+            return;
+        }
+
+        confirmOpen = false;
+        sending = true;
+
+        try
+        {
+            DistributionResult result = await Distribution.SendAsync(PacketId.Value, await CurrentUserAsync());
+
+            if (result.Ok)
+            {
+                Snackbar.Add(
+                    result.SendIds.Count == 1
+                        ? "The packet has been sent."
+                        : $"The packet has been sent as {result.SendIds.Count} messages.",
+                    Severity.Success);
+            }
+            else
+            {
+                // Partial failure matters: some recipient did not get their documents.
+                // Configure(...) keeps it on screen rather than fading after four seconds.
+                Snackbar.Add(
+                    result.Error ?? "The packet could not be sent.",
+                    Severity.Error,
+                    config => config.RequireInteraction = true);
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Sending packet {PacketId} failed.", PacketId);
+            Snackbar.Add("The packet could not be sent. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            sending = false;
+        }
+
+        await ReloadAsync();
+        await Changed.InvokeAsync();
+    }
+
+    private async Task<string> CurrentUserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        // SentBy is the audit trail; never write it blank.
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes / 1024.0 / 1024.0:0.#} MB"
+    };
+}

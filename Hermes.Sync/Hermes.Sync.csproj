@@ -1,0 +1,37 @@
+﻿<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UserSecretsId>hermes-sync</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.4" />
+    <!-- Pinned to match Microsoft.EntityFrameworkCore. A 10.0.3 SqlServer alongside a
+         10.0.4 core pulls Relational 10.0.3, and Hermes.Sync then cannot load
+         Hermes.dll, which was compiled against 10.0.4. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Hermes\Hermes.csproj" />
+  </ItemGroup>
+  <!-- That reference is for the EF models and services, but it also drags the web
+       app's appsettings*.json into this project's publish output, where they land on
+       the same relative paths as our own and fail the publish with NETSDK1152.
+
+       Keeping ours rather than suppressing the error: the two files are not
+       interchangeable. The worker's carries the Sync section and its own connection
+       strings, so a publish that silently kept the web app's copy would install a
+       service with no sweep interval and no Syteline connection. -->
+  <Target Name="DropWebProjectSettingsFromPublish"
+          AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish
+        Remove="@(ResolvedFileToPublish)"
+        Condition="$([System.String]::Copy('%(ResolvedFileToPublish.RelativePath)').StartsWith('appsettings'))
+                   And !$([System.String]::Copy('%(ResolvedFileToPublish.FullPath)').StartsWith('$(MSBuildProjectDirectory)'))" />
+    </ItemGroup>
+  </Target>
+</Project>
