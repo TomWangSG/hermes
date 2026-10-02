@@ -73,19 +73,20 @@
                 @* The VALUE is the number, because that is what the filter applies; the
                    LABEL carries the name, because that is how a human recognises the
                    customer. Binding the composite would filter on "9033502 - Acme" and
-                   match nothing. *@
+                   match nothing.
+
+                   There is no separate "Customer name" box any more. This control already
+                   searches number AND name and shows both, so a second field asked for the
+                   same thing twice - and two boxes that each narrow by customer invite
+                   filling in one that contradicts the other. *@
                 <MudAutocomplete T="string" Value="custNum" ValueChanged="@OnCustomerChanged"
-                                 Label="Customer number" Variant="Variant.Outlined"
+                                 Label="Customer" Variant="Variant.Outlined"
                                  SearchFunc="@SearchCustomers" Clearable="true"
                                  CoerceValue="true" ResetValueOnEmptyText="true"
                                  MinCharacters="0" Dense="true"
                                  ToStringFunc="@CustomerLabel">
                     <ItemTemplate Context="number">@CustomerLabel(number)</ItemTemplate>
                 </MudAutocomplete>
-            </MudItem>
-            <MudItem xs="12" sm="6" md="3">
-                <MudTextField @bind-Value="customerName" Label="Customer name" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
                 @* Disabled until a customer is chosen, and not merely to keep the list short.
@@ -278,7 +279,6 @@
     private string? orderNumber;
     private string? siteRef;
     private string? custNum;
-    private string? customerName;
     // int? rather than string: it binds a select of ship-tos now, so the parse that used
     // to happen when building the criteria has nowhere left to fail.
     private int? custSeq;
@@ -456,7 +456,7 @@
     private void ClearFields()
     {
         hermesNumber = trackingNumber = orderNumber = siteRef = null;
-        custNum = customerName = null;
+        custNum = null;
         custSeq = null;
         documentTypeId = null;
         shipDateFrom = shipDateTo = null;
@@ -481,7 +481,6 @@
                 HermesNumber = int.TryParse(hermesNumber, out int id) ? id : null,
                 CustSeq = custSeq,
                 CustNum = custNum,
-                CustomerName = customerName,
                 OrderNumber = orderNumber,
                 SiteRef = siteRef,
                 TrackingNumber = trackingNumber,

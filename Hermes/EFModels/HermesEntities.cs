@@ -523,3 +523,42 @@ public static class AuditActor
     /// <summary>Anything not initiated by a person - a sync, a retry, a scheduled task.</summary>
     public const string System = "System";
 }
+
+/// <summary>
+/// An operator-editable setting, held per environment because the database is.
+/// </summary>
+/// <remarks>
+/// For values a person changes while the application is running, which is a different
+/// thing from configuration. appsettings and the app pool environment hold what an
+/// environment IS - its database, its Syteline instance, its mail host - and changing
+/// those is a deployment. This table holds what someone decides from the Admin screen
+/// without one.
+///
+/// Deliberately a narrow key/value table and not a general bag: every key is declared in
+/// <see cref="AppSettingKey"/>, so what exists is greppable rather than discovered by
+/// reading the data.
+/// </remarks>
+public class AppSetting
+{
+    public string SettingKey { get; set; } = default!;
+
+    /// <summary>Null means "not set" - the caller falls back to configuration.</summary>
+    public string? SettingValue { get; set; }
+
+    public DateTime ModifiedOn { get; set; }
+    public string ModifiedBy { get; set; } = default!;
+}
+
+/// <summary>The keys <see cref="AppSetting"/> is allowed to hold.</summary>
+public static class AppSettingKey
+{
+    /// <summary>
+    /// Mailbox every outgoing message is diverted to, overriding Email:RedirectAllTo.
+    /// </summary>
+    /// <remarks>
+    /// Honoured only in Local and Development, enforced in DistributionService rather than
+    /// here - a redirect that reached a deployed environment would quietly divert every
+    /// customer's documents to one inbox.
+    /// </remarks>
+    public const string EmailRedirectAllTo = "Email:RedirectAllTo";
+}

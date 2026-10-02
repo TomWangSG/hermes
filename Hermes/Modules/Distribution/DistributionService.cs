@@ -111,7 +111,13 @@ public interface IDistributionService
     /// recipients. The screen says so plainly rather than letting a tester believe a
     /// customer was mailed.
     /// </summary>
-    string? RedirectingTo { get; }
+    /// <remarks>
+    /// Asynchronous because the address can be changed from the Admin screen and must take
+    /// effect immediately. A property reading a cached value would hold the old address for
+    /// the life of the circuit, so a tester who changed it would watch their next send go
+    /// to whoever was configured before.
+    /// </remarks>
+    Task<string?> RedirectingToAsync(CancellationToken ct = default);
 }
 
 public sealed class DistributionService(
@@ -123,6 +129,7 @@ public sealed class DistributionService(
     IAuditService audit,
     IOptions<DistributionOptions> distributionOptions,
     IOptions<EmailOptions> emailOptions,
+    IAppSettingService settings,
     IWebHostEnvironment environment,
     ILogger<DistributionService> logger) : IDistributionService
 {
@@ -130,18 +137,47 @@ public sealed class DistributionService(
     private readonly EmailOptions _email = emailOptions.Value;
 
     /// <summary>
-    /// The redirect exists so a developer can exercise the whole path without mailing a
-    /// customer from a workstation. It is deliberately ignored outside Local and
-    /// Development: a redirect left configured on a deployed environment would silently
-    /// divert every customer's documents to one mailbox.
+    /// Whether a redirect may apply at all.
     /// </summary>
-    private string? RedirectTo =>
-        (environment.IsDevelopment() || environment.IsEnvironment("Local"))
-        && !string.IsNullOrWhiteSpace(_email.RedirectAllTo)
-            ? _email.RedirectAllTo!.Trim()
-            : null;
+    /// <remarks>
+    /// The redirect exists so a developer or tester can exercise the whole path without
+    /// mailing a customer. It is deliberately impossible outside Local and Development,
+    /// and that check lives HERE rather than in the Admin screen that sets the address:
+    /// a guard on the input can be bypassed by a row written any other way, whereas this
+    /// one is on the path every message takes.
+    /// </remarks>
+    private bool RedirectAllowed =>
+        environment.IsDevelopment() || environment.IsEnvironment("Local");
 
-    public string? RedirectingTo => RedirectTo;
+    /// <summary>
+    /// The address every message is diverted to, or null to mail the real recipients.
+    /// </summary>
+    /// <remarks>
+    /// The stored setting wins over configuration, so a tester can point it at themselves
+    /// from the Admin screen without a deployment. Clearing it falls back to
+    /// Email:RedirectAllTo rather than switching redirection off, which is why a blank
+    /// stored value is treated as absent.
+    /// </remarks>
+    private async Task<string?> ResolveRedirectAsync(CancellationToken ct)
+    {
+        if (!RedirectAllowed)
+        {
+            return null;
+        }
+
+        string? stored = await settings
+            .GetAsync(AppSettingKey.EmailRedirectAllTo, ct)
+            .ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(stored))
+        {
+            return stored.Trim();
+        }
+
+        return string.IsNullOrWhiteSpace(_email.RedirectAllTo) ? null : _email.RedirectAllTo!.Trim();
+    }
+
+    public Task<string?> RedirectingToAsync(CancellationToken ct = default) => ResolveRedirectAsync(ct);
 
     public long WarnAttachmentBytes => _options.WarnAttachmentBytes;
 
@@ -539,7 +575,7 @@ public sealed class DistributionService(
                 Convert.ToBase64String(buffer.ToArray())));
         }
 
-        string? redirect = RedirectTo;
+        string? redirect = await ResolveRedirectAsync(ct).ConfigureAwait(false);
 
         static IReadOnlyList<EmailAddress> Map(IReadOnlyList<ChecklistRecipient> from) =>
             from.Select(r => new EmailAddress(r.ContactName, r.Email)).ToList();

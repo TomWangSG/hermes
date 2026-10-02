@@ -32,6 +32,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
     public DbSet<PacketRequirementWaiver> PacketRequirementWaivers => Set<PacketRequirementWaiver>();
     public DbSet<ShipCarrier> ShipCarriers => Set<ShipCarrier>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -264,6 +265,18 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.Property(e => e.CarrierCode).HasMaxLength(10);
             entity.Property(e => e.CreatedBy).HasMaxLength(100).IsRequired();
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
+        });
+
+        modelBuilder.Entity<AppSetting>(entity =>
+        {
+            entity.ToTable("AppSetting");
+
+            // Keyed on the key, like ShipCarrier on its code: the name IS the identity and
+            // there is no second one worth inventing.
+            entity.HasKey(e => e.SettingKey);
+            entity.Property(e => e.SettingKey).HasMaxLength(100);
+            entity.Property(e => e.SettingValue).HasMaxLength(400);
+            entity.Property(e => e.ModifiedBy).HasMaxLength(100).IsRequired();
         });
 
         modelBuilder.Entity<PacketRequirementWaiver>(entity =>
