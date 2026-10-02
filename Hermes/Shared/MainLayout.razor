@@ -41,9 +41,18 @@
             Key = "0",
             Name = "FindShipment",
             Text = "Find a Shipment",
-            // "/" not "": an empty NavigateUrl renders a link that goes nowhere, so the
-            // tab did nothing when clicked. FindShipment is routed at "/".
-            NavigateUrl = "/"
+            // "./" - relative to the application base, not the site root.
+            //
+            // An empty NavigateUrl renders a link that goes nowhere, so the tab did
+            // nothing when clicked. "/" fixed that locally, where the application IS the
+            // site root, but Hermes deploys as an IIS application under /Hermes, and a
+            // leading slash resolves from the SITE root - so in a deployed environment
+            // this tab left Hermes entirely and landed on apps-<env>.ica.com.
+            //
+            // "./" resolves against the <base href>, which renders as "/Hermes/" when
+            // deployed and "/" when run locally. The other tabs are already relative,
+            // which is why only this one misbehaved. FindShipment is routed at "/".
+            NavigateUrl = "./"
         },
         new()
         {
