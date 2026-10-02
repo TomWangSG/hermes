@@ -32,17 +32,35 @@
 
     <MudPaper Class="pa-4 mb-4" Elevation="1">
         <MudGrid>
+            @* The three cascade: site narrows the customers, and both narrow the tracking
+               numbers. Site is a true select because there are a handful; the other two are
+               autocompletes because a deployed environment holds thousands of customers and
+               tens of thousands of tracking numbers, and a dropdown of those is a list
+               nobody can find anything in. *@
             <MudItem xs="12" sm="6" md="2">
-                <MudTextField @bind-Value="siteRef" Label="Site" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
+                <MudSelect T="string" Value="siteRef" ValueChanged="@OnSiteChanged" Label="Site"
+                           Variant="Variant.Outlined" Clearable="true" Dense="true">
+                    @foreach (string site in sites)
+                    {
+                        <MudSelectItem T="string" Value="@site">@site</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudAutocomplete T="string" Value="custNum" ValueChanged="@OnCustomerChanged"
+                                 Label="Customer" Variant="Variant.Outlined"
+                                 SearchFunc="@SearchCustomers" Clearable="true"
+                                 CoerceValue="true" ResetValueOnEmptyText="true"
+                                 MinCharacters="0" Dense="true" />
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
-                <MudTextField @bind-Value="custNum" Label="Customer" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
-            </MudItem>
-            <MudItem xs="12" sm="6" md="2">
-                <MudTextField @bind-Value="trackingNumber" Label="Tracking number" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
+                @* CoerceValue so a number read off a label is accepted even when it has not
+                   reached the mirror yet - suggestions, not a closed list. *@
+                <MudAutocomplete T="string" Value="trackingNumber" ValueChanged="@OnTrackingChanged"
+                                 Label="Tracking number" Variant="Variant.Outlined"
+                                 SearchFunc="@SearchTrackingNumbers" Clearable="true"
+                                 CoerceValue="true" ResetValueOnEmptyText="true"
+                                 MinCharacters="0" Dense="true" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
                 <MudDatePicker @bind-Date="shipDateFrom" Label="Ship date from"
@@ -224,6 +242,8 @@
     private DateTime? shipDateFrom;
     private DateTime? shipDateTo;
 
+    private IReadOnlyList<string> sites = [];
+
     private Focus? focus;
     private TransactionSummary? summary;
     private TransactionSearchResult? result;
@@ -240,10 +260,23 @@
     /// </remarks>
     private const int DefaultMonths = 12;
 
-    protected override Task OnInitializedAsync()
+    protected override async Task OnInitializedAsync()
     {
         shipDateFrom = DateTime.Today.AddMonths(-DefaultMonths);
-        return Reload();
+
+        try
+        {
+            sites = await Search.SitesAsync();
+        }
+        catch (Exception ex)
+        {
+            // A dashboard that loads without its site list is still usable - every other
+            // filter works and the grid is unaffected. Failing the whole screen over a
+            // dropdown would be the worse trade.
+            Logger.LogError(ex, "Could not load the site list.");
+        }
+
+        await Reload();
     }
 
     private async Task OnKeyUp(KeyboardEventArgs e)
@@ -253,6 +286,42 @@
             await Reload();
         }
     }
+
+    // Each change clears what it narrows. Leaving a customer selected after switching site
+    // would show an empty grid and no obvious reason why - the stale value is still in a
+    // box the user already stopped looking at.
+    private async Task OnSiteChanged(string? value)
+    {
+        siteRef = value;
+        custNum = trackingNumber = null;
+        await Reload();
+    }
+
+    private async Task OnCustomerChanged(string? value)
+    {
+        custNum = value;
+        trackingNumber = null;
+        await Reload();
+    }
+
+    private async Task OnTrackingChanged(string? value)
+    {
+        trackingNumber = value;
+        await Reload();
+    }
+
+    private async Task<IEnumerable<string>> SearchCustomers(string? term, CancellationToken ct)
+    {
+        IReadOnlyList<CustomerOption> matches = await Search.CustomersAsync(siteRef, term, ct: ct);
+
+        // The number is the value the filter applies; the name is only there so a human
+        // recognises the row. Binding the display string would filter on "9033502 - Acme"
+        // and match nothing.
+        return matches.Select(m => m.CustNum);
+    }
+
+    private async Task<IEnumerable<string>> SearchTrackingNumbers(string? term, CancellationToken ct) =>
+        await Search.TrackingNumbersAsync(siteRef, custNum, term, ct: ct);
 
     private async Task SetFocus(Focus? next)
     {
