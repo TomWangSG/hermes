@@ -167,8 +167,22 @@ public interface ITransactionSearchService
         string? siteRef, string? search, int take = 50, CancellationToken ct = default);
 
     /// <summary>
-    /// Tracking numbers on packets matching <paramref name="siteRef"/> and
-    /// <paramref name="custNum"/>, matching <paramref name="search"/>, capped.
+    /// Ship-tos for a customer. Returned whole, like sites: a customer has a handful.
+    /// </summary>
+    Task<IReadOnlyList<ShipToOption>> ShipTosAsync(
+        string? siteRef, string? custNum, CancellationToken ct = default);
+
+    /// <summary>
+    /// Order numbers on packets matching the scope above, matching
+    /// <paramref name="search"/>, capped.
+    /// </summary>
+    Task<IReadOnlyList<string>> OrdersAsync(
+        string? siteRef, string? custNum, int? custSeq, string? search, int take = 50,
+        CancellationToken ct = default);
+
+    /// <summary>
+    /// Tracking numbers on packets matching the scope above, matching
+    /// <paramref name="search"/>, capped.
     /// </summary>
     /// <remarks>
     /// Suggestions, not a closed list. A technician reads the number off a label, so the
@@ -177,8 +191,36 @@ public interface ITransactionSearchService
     /// yet mirrored would block the thing the screen is for.
     /// </remarks>
     Task<IReadOnlyList<string>> TrackingNumbersAsync(
-        string? siteRef, string? custNum, string? search, int take = 50,
-        CancellationToken ct = default);
+        string? siteRef, string? custNum, int? custSeq, string? orderNumber, string? search,
+        int take = 50, CancellationToken ct = default);
+}
+
+/// <summary>A ship-to as the filter shows it.</summary>
+public sealed record ShipToOption(int CustSeq, string? Address)
+{
+    /// <summary>
+    /// The sequence alone when there is no address. Most packets carry none - the address
+    /// snapshot arrived later than the packets did - and a label reading "4 - " looks
+    /// broken where "4" merely looks terse.
+    /// </summary>
+    public string Display
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Address))
+            {
+                return CustSeq.ToString();
+            }
+
+            // First line only. The snapshot is a full multi-line postal address and the
+            // whole of it would not fit, let alone read, inside a select.
+            string first = Address
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .FirstOrDefault() ?? string.Empty;
+
+            return string.IsNullOrWhiteSpace(first) ? CustSeq.ToString() : $"{CustSeq} - {first}";
+        }
+    }
 }
 
 /// <summary>A customer as the filter shows it: the number is the key, the name is why a
@@ -368,18 +410,88 @@ public sealed class TransactionSearchService(
         return customers.AsList();
     }
 
-    public async Task<IReadOnlyList<string>> TrackingNumbersAsync(
-        string? siteRef, string? custNum, string? search, int take = 50,
+    public async Task<IReadOnlyList<ShipToOption>> ShipTosAsync(
+        string? siteRef, string? custNum, CancellationToken ct = default)
+    {
+        // MAX on the address for the same reason the customer lookup uses it: the snapshot
+        // records the address as it was that day, so one ship-to can carry several across
+        // packets, and grouping on both would list it once per variant.
+        const string sql = """
+            SELECT   CustSeqSnapshot            AS CustSeq,
+                     MAX(ShipToAddressSnapshot) AS Address
+            FROM     dbo.ShipmentPacket
+            WHERE    (@site IS NULL OR SiteRef = @site)
+            AND      (@cust IS NULL OR CustNumSnapshot = @cust)
+            GROUP BY CustSeqSnapshot
+            ORDER BY CustSeqSnapshot;
+            """;
+
+        await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        DbConnection connection = context.Database.GetDbConnection();
+
+        IEnumerable<ShipToOption> shipTos = await connection
+            .QueryAsync<ShipToOption>(new CommandDefinition(
+                sql,
+                new { site = Trimmed(siteRef), cust = Trimmed(custNum) },
+                cancellationToken: ct))
+            .ConfigureAwait(false);
+
+        return shipTos.AsList();
+    }
+
+    public async Task<IReadOnlyList<string>> OrdersAsync(
+        string? siteRef, string? custNum, int? custSeq, string? search, int take = 50,
         CancellationToken ct = default)
     {
+        const string sql = """
+            SELECT DISTINCT TOP (@take) OrderNumber
+            FROM   dbo.ShipmentPacket
+            WHERE  NULLIF(LTRIM(RTRIM(OrderNumber)), '') IS NOT NULL
+            AND    (@site IS NULL OR SiteRef = @site)
+            AND    (@cust IS NULL OR CustNumSnapshot = @cust)
+            AND    (@seq  IS NULL OR CustSeqSnapshot = @seq)
+            AND    (@term IS NULL OR OrderNumber LIKE '%' + @term + '%')
+            ORDER  BY OrderNumber;
+            """;
+
+        await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        DbConnection connection = context.Database.GetDbConnection();
+
+        IEnumerable<string> orders = await connection
+            .QueryAsync<string>(new CommandDefinition(
+                sql,
+                new
+                {
+                    site = Trimmed(siteRef),
+                    cust = Trimmed(custNum),
+                    seq = custSeq,
+                    term = Trimmed(search),
+                    take = Math.Clamp(take, 1, 500)
+                },
+                cancellationToken: ct))
+            .ConfigureAwait(false);
+
+        return orders.AsList();
+    }
+
+    public async Task<IReadOnlyList<string>> TrackingNumbersAsync(
+        string? siteRef, string? custNum, int? custSeq, string? orderNumber, string? search,
+        int take = 50, CancellationToken ct = default)
+    {
+        // Joined through the packet, which is what links a tracking number to an order at
+        // all. The relationship is many-to-many by design: a packet can ship under several
+        // tracking numbers, and one tracking number can cover several packets on a
+        // consolidated shipment - so neither narrows the other to exactly one.
         const string sql = """
             SELECT DISTINCT TOP (@take) t.TrackingNumber
             FROM   dbo.PacketTrackingNumber t
             JOIN   dbo.ShipmentPacket p ON p.Id = t.PacketId
             WHERE  NULLIF(LTRIM(RTRIM(t.TrackingNumber)), '') IS NOT NULL
-            AND    (@site IS NULL OR p.SiteRef = @site)
-            AND    (@cust IS NULL OR p.CustNumSnapshot = @cust)
-            AND    (@term IS NULL OR t.TrackingNumber LIKE '%' + @term + '%')
+            AND    (@site  IS NULL OR p.SiteRef = @site)
+            AND    (@cust  IS NULL OR p.CustNumSnapshot = @cust)
+            AND    (@seq   IS NULL OR p.CustSeqSnapshot = @seq)
+            AND    (@order IS NULL OR p.OrderNumber = @order)
+            AND    (@term  IS NULL OR t.TrackingNumber LIKE '%' + @term + '%')
             ORDER  BY t.TrackingNumber;
             """;
 
@@ -393,6 +505,8 @@ public sealed class TransactionSearchService(
                 {
                     site = Trimmed(siteRef),
                     cust = Trimmed(custNum),
+                    seq = custSeq,
+                    order = Trimmed(orderNumber),
                     term = Trimmed(search),
                     take = Math.Clamp(take, 1, 500)
                 },

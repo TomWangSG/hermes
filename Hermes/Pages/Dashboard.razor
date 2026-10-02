@@ -320,8 +320,10 @@
         return matches.Select(m => m.CustNum);
     }
 
+    // The dashboard filters on site, customer and tracking only - ship-to and order are
+    // Transactions' job, so those two scopes go in null here.
     private async Task<IEnumerable<string>> SearchTrackingNumbers(string? term, CancellationToken ct) =>
-        await Search.TrackingNumbersAsync(siteRef, custNum, term, ct: ct);
+        await Search.TrackingNumbersAsync(siteRef, custNum, null, null, term, ct: ct);
 
     private async Task SetFocus(Focus? next)
     {

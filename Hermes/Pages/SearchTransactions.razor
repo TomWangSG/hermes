@@ -42,8 +42,11 @@
                                  MinCharacters="0" Dense="true" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
-                <MudTextField @bind-Value="orderNumber" Label="Order number" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
+                <MudAutocomplete T="string" Value="orderNumber" ValueChanged="@OnOrderChanged"
+                                 Label="Order number" Variant="Variant.Outlined"
+                                 SearchFunc="@SearchOrders" Clearable="true"
+                                 CoerceValue="true" ResetValueOnEmptyText="true"
+                                 MinCharacters="0" Dense="true" />
             </MudItem>
             @* Site, customer and tracking number cascade: site narrows the customers, and
                both narrow the tracking numbers. Site is a true select because there are a
@@ -71,8 +74,16 @@
                               Immediate="true" OnKeyUp="@OnKeyUp" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
-                <MudTextField @bind-Value="custSeq" Label="Ship-to" Variant="Variant.Outlined"
-                              Immediate="true" OnKeyUp="@OnKeyUp" />
+                @* A customer has a handful of ship-tos, so a select rather than a type-ahead.
+                   The label falls back to the sequence alone: most packets carry no address
+                   snapshot, and "4 - " reads as broken where "4" merely reads as terse. *@
+                <MudSelect T="int?" Value="custSeq" ValueChanged="@OnShipToChanged" Label="Ship-to"
+                           Variant="Variant.Outlined" Clearable="true" Dense="true">
+                    @foreach (ShipToOption shipTo in shipTos)
+                    {
+                        <MudSelectItem T="int?" Value="@shipTo.CustSeq">@shipTo.Display</MudSelectItem>
+                    }
+                </MudSelect>
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
                 <MudSelect T="int?" @bind-Value="documentTypeId" Label="Holds document"
@@ -247,7 +258,9 @@
     private string? siteRef;
     private string? custNum;
     private string? customerName;
-    private string? custSeq;
+    // int? rather than string: it binds a select of ship-tos now, so the parse that used
+    // to happen when building the criteria has nowhere left to fail.
+    private int? custSeq;
     private int? documentTypeId;
     private DateTime? shipDateFrom;
     private DateTime? shipDateTo;
@@ -256,6 +269,7 @@
 
     private IReadOnlyList<ConfigRow> documentTypes = [];
     private IReadOnlyList<string> sites = [];
+    private IReadOnlyList<ShipToOption> shipTos = [];
     private TransactionSearchResult? result;
     private bool searching;
 
@@ -283,6 +297,10 @@
             Logger.LogError(ex, "Could not load the site list for the search filters.");
         }
 
+        // Unscoped on first load, so the ship-to list is every one Hermes has seen rather
+        // than empty until a customer is chosen.
+        await LoadShipTos();
+
         // Land on something useful rather than an empty page. Everything, newest first,
         // is what a technician wants to see nine times out of ten.
         await RunSearch();
@@ -296,18 +314,37 @@
         }
     }
 
-    // Each change clears what it narrows, so a stale customer cannot sit in a box the user
-    // has stopped looking at and silently empty the results.
+    // site -> customer -> ship-to -> order -> tracking. Each change clears everything it
+    // narrows, so a stale value cannot sit in a box the user has stopped looking at and
+    // silently empty the results.
     private async Task OnSiteChanged(string? value)
     {
         siteRef = value;
-        custNum = trackingNumber = null;
+        custNum = orderNumber = trackingNumber = null;
+        custSeq = null;
+        await LoadShipTos();
         await RunSearch();
     }
 
     private async Task OnCustomerChanged(string? value)
     {
         custNum = value;
+        orderNumber = trackingNumber = null;
+        custSeq = null;
+        await LoadShipTos();
+        await RunSearch();
+    }
+
+    private async Task OnShipToChanged(int? value)
+    {
+        custSeq = value;
+        orderNumber = trackingNumber = null;
+        await RunSearch();
+    }
+
+    private async Task OnOrderChanged(string? value)
+    {
+        orderNumber = value;
         trackingNumber = null;
         await RunSearch();
     }
@@ -316,6 +353,23 @@
     {
         trackingNumber = value;
         await RunSearch();
+    }
+
+    /// <summary>
+    /// Ship-tos are listed whole rather than searched, so the list is reloaded whenever the
+    /// scope above it moves rather than fetched per keystroke.
+    /// </summary>
+    private async Task LoadShipTos()
+    {
+        try
+        {
+            shipTos = await Search.ShipTosAsync(siteRef, custNum);
+        }
+        catch (Exception ex)
+        {
+            shipTos = [];
+            Logger.LogError(ex, "Could not load the ship-to list for the search filters.");
+        }
     }
 
     private async Task<IEnumerable<string>> SearchCustomers(string? term, CancellationToken ct)
@@ -328,8 +382,11 @@
         return matches.Select(m => m.CustNum);
     }
 
+    private async Task<IEnumerable<string>> SearchOrders(string? term, CancellationToken ct) =>
+        await Search.OrdersAsync(siteRef, custNum, custSeq, term, ct: ct);
+
     private async Task<IEnumerable<string>> SearchTrackingNumbers(string? term, CancellationToken ct) =>
-        await Search.TrackingNumbersAsync(siteRef, custNum, term, ct: ct);
+        await Search.TrackingNumbersAsync(siteRef, custNum, custSeq, orderNumber, term, ct: ct);
 
     private async Task Preset(string? documents, string? transmission)
     {
@@ -348,7 +405,8 @@
     private void ClearFields()
     {
         hermesNumber = trackingNumber = orderNumber = siteRef = null;
-        custNum = customerName = custSeq = null;
+        custNum = customerName = null;
+        custSeq = null;
         documentTypeId = null;
         shipDateFrom = shipDateTo = null;
         documentStatus = transmissionStatus = null;
@@ -370,7 +428,7 @@
                 // A non-numeric Hermes number filters nothing rather than erroring - the
                 // field is free text and half-typed input is normal.
                 HermesNumber = int.TryParse(hermesNumber, out int id) ? id : null,
-                CustSeq = int.TryParse(custSeq, out int seq) ? seq : null,
+                CustSeq = custSeq,
                 CustNum = custNum,
                 CustomerName = customerName,
                 OrderNumber = orderNumber,
