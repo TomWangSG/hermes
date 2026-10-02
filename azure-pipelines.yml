@@ -33,10 +33,6 @@ variables:
   value: 'Hermes'
 - name: 'syncProjectName'
   value: 'Hermes.Sync'
-# Staging folder assembled into the single published artifact. Kept separate from
-# ArtifactStagingDirectory itself so intermediate files cannot leak into it.
-- name: 'artifactRoot'
-  value: '$(Build.ArtifactStagingDirectory)/artifact'
 
 steps:
 - checkout: self
@@ -86,46 +82,41 @@ steps:
     command: 'test'
     arguments: '--configuration $(BuildConfiguration)'
 
-# ----------------------------------------------------------------------------
-# One artifact, laid out as the release expects
-#
-# Everything lands under a single `out` folder published as one artifact, so the
-# release resolves it as $(System.DefaultWorkingDirectory)/_Hermes/Hermes/out/...
-# That is the layout InventoryTags uses and the layout the Hermes release stages
-# were cloned from - its Deploy IIS task already reads
-# `_Hermes/Hermes/out/Hermes.zip`, which nothing in an earlier version of this
-# file produced.
-#
-# The zip names carry no build number. A release task cannot reference a filename
-# that changes every build without being edited every build, which is the whole
-# reason the previous layout could not work.
-#
 # publishWebProjects is off on both publishes. Left at its default it would
-# discover Hermes.csproj on its own and silently ignore the project named in the
-# arguments, so Hermes.Sync would never be packaged.
-# ----------------------------------------------------------------------------
-
+# discover Hermes.csproj on its own and silently ignore the project named in
+# the arguments, so Hermes.Sync would never be packaged.
 - task: DotNetCoreCLI@2
   displayName: 'dotnet publish $(webProjectName)'
   inputs:
     command: publish
     publishWebProjects: false
-    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out/$(webProjectName) $(webProjectName)/$(webProjectName).csproj --no-self-contained'
+    arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)/$(webProjectName)-$(Build.BuildId) $(webProjectName)/$(webProjectName).csproj --no-self-contained'
     zipAfterPublish: true
+
+- task: PublishBuildArtifacts@1
+  displayName: 'publish $(webProjectName) artifact'
+  inputs:
+    targetPath: $(Build.ArtifactStagingDirectory)/$(webProjectName)-$(Build.BuildId).zip
+    ArtifactName: $(webProjectName)
 
 - task: DotNetCoreCLI@2
   displayName: 'dotnet publish $(syncProjectName)'
   inputs:
     command: publish
     publishWebProjects: false
-    arguments: '--configuration $(BuildConfiguration) --output $(artifactRoot)/out/$(syncProjectName) $(syncProjectName)/$(syncProjectName).csproj --no-self-contained'
+    arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)/$(syncProjectName)-$(Build.BuildId) $(syncProjectName)/$(syncProjectName).csproj --no-self-contained'
     zipAfterPublish: true
 
-# Loose, not zipped. Hermes owns its schema in SQL scripts rather than EF
-# migrations, so nothing in the published output carries the database changes a
-# release needs. Shipping them unpacked lets a release task call the installer
-# directly - the way InventoryTags invokes efbundle.exe - instead of expanding an
-# archive into a temp directory first.
+- task: PublishBuildArtifacts@1
+  displayName: 'publish $(syncProjectName) artifact'
+  inputs:
+    targetPath: $(Build.ArtifactStagingDirectory)/$(syncProjectName)-$(Build.BuildId).zip
+    ArtifactName: $(syncProjectName)
+
+# Hermes owns its schema in numbered SQL scripts rather than EF migrations, so
+# nothing in the published output carries the database changes a release needs.
+# Shipping them as their own artifact is what lets whoever runs the deployment
+# see which scripts a build expects. Every script is guarded and re-runnable.
 - task: CopyFiles@2
   displayName: 'stage SQL scripts and deployment helpers'
   inputs:
@@ -133,10 +124,19 @@ steps:
     Contents: |
       Hermes/SQL/**/*
       Deploy/**/*
-    TargetFolder: '$(artifactRoot)/out'
+    TargetFolder: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId)'
+
+- task: ArchiveFiles@2
+  displayName: 'archive SQL scripts'
+  inputs:
+    rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId)'
+    includeRootFolder: false
+    archiveType: zip
+    archiveFile: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId).zip'
+    replaceExistingArchive: true
 
 - task: PublishBuildArtifacts@1
-  displayName: 'publish artifact'
+  displayName: 'publish database artifact'
   inputs:
-    targetPath: '$(artifactRoot)'
-    ArtifactName: '$(webProjectName)'
+    targetPath: $(Build.ArtifactStagingDirectory)/database-$(Build.BuildId).zip
+    ArtifactName: database
