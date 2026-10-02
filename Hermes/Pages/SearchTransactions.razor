@@ -63,22 +63,36 @@
             </MudItem>
 
             <MudItem xs="12" sm="6" md="3">
+                @* The VALUE is the number, because that is what the filter applies; the
+                   LABEL carries the name, because that is how a human recognises the
+                   customer. Binding the composite would filter on "9033502 - Acme" and
+                   match nothing. *@
                 <MudAutocomplete T="string" Value="custNum" ValueChanged="@OnCustomerChanged"
                                  Label="Customer number" Variant="Variant.Outlined"
                                  SearchFunc="@SearchCustomers" Clearable="true"
                                  CoerceValue="true" ResetValueOnEmptyText="true"
-                                 MinCharacters="0" Dense="true" />
+                                 MinCharacters="0" Dense="true"
+                                 ToStringFunc="@CustomerLabel">
+                    <ItemTemplate Context="number">@CustomerLabel(number)</ItemTemplate>
+                </MudAutocomplete>
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
                 <MudTextField @bind-Value="customerName" Label="Customer name" Variant="Variant.Outlined"
                               Immediate="true" OnKeyUp="@OnKeyUp" />
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
-                @* A customer has a handful of ship-tos, so a select rather than a type-ahead.
-                   The label falls back to the sequence alone: most packets carry no address
-                   snapshot, and "4 - " reads as broken where "4" merely reads as terse. *@
+                @* Disabled until a customer is chosen, and not merely to keep the list short.
+                   A ship-to sequence is numbered PER CUSTOMER - sequence 4 is a different
+                   place for one customer than for another - so an unscoped list of bare
+                   sequences is not a long list, it is a meaningless one.
+
+                   The label falls back to the sequence alone where there is no address
+                   snapshot, which is most packets: "4 - " reads as broken where "4" merely
+                   reads as terse. *@
                 <MudSelect T="int?" Value="custSeq" ValueChanged="@OnShipToChanged" Label="Ship-to"
-                           Variant="Variant.Outlined" Clearable="true" Dense="true">
+                           Variant="Variant.Outlined" Clearable="true" Dense="true"
+                           Disabled="@(string.IsNullOrWhiteSpace(custNum))"
+                           HelperText="@(string.IsNullOrWhiteSpace(custNum) ? "Choose a customer first" : null)">
                     @foreach (ShipToOption shipTo in shipTos)
                     {
                         <MudSelectItem T="int?" Value="@shipTo.CustSeq">@shipTo.Display</MudSelectItem>
@@ -297,9 +311,8 @@
             Logger.LogError(ex, "Could not load the site list for the search filters.");
         }
 
-        // Unscoped on first load, so the ship-to list is every one Hermes has seen rather
-        // than empty until a customer is chosen.
-        await LoadShipTos();
+        // Deliberately not loading ship-tos here: there is no customer yet, and a ship-to
+        // sequence only means something within one. The control is disabled until there is.
 
         // Land on something useful rather than an empty page. Everything, newest first,
         // is what a technician wants to see nine times out of ten.
@@ -359,8 +372,19 @@
     /// Ship-tos are listed whole rather than searched, so the list is reloaded whenever the
     /// scope above it moves rather than fetched per keystroke.
     /// </summary>
+    /// <remarks>
+    /// Nothing is loaded until a customer is chosen. A ship-to sequence is numbered per
+    /// customer, so an unscoped list is not merely long, it is meaningless - sequence 4
+    /// means a different place for every customer that has one.
+    /// </remarks>
     private async Task LoadShipTos()
     {
+        if (string.IsNullOrWhiteSpace(custNum))
+        {
+            shipTos = [];
+            return;
+        }
+
         try
         {
             shipTos = await Search.ShipTosAsync(siteRef, custNum);
@@ -372,13 +396,33 @@
         }
     }
 
+    /// <summary>
+    /// Names for the numbers most recently offered, so the list can show "number - name"
+    /// while the bound value stays the number.
+    /// </summary>
+    /// <remarks>
+    /// Accumulated rather than replaced per search: the control asks for the label of the
+    /// SELECTED value too, and that lookup happens after the suggestion list has moved on.
+    /// Clearing it each keystroke would make the chosen customer lose its name.
+    /// </remarks>
+    private readonly Dictionary<string, string?> customerNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private string CustomerLabel(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && customerNames.TryGetValue(value, out string? name)
+        && !string.IsNullOrWhiteSpace(name)
+            ? $"{value} - {name}"
+            : value ?? string.Empty;
+
     private async Task<IEnumerable<string>> SearchCustomers(string? term, CancellationToken ct)
     {
         IReadOnlyList<CustomerOption> matches = await Search.CustomersAsync(siteRef, term, ct: ct);
 
-        // The number is what the filter applies; the name is only there so a human
-        // recognises the row. Binding the display string would filter on
-        // "9033502 - Acme" and match nothing.
+        foreach (CustomerOption match in matches)
+        {
+            customerNames[match.CustNum] = match.CustomerName;
+        }
+
         return matches.Select(m => m.CustNum);
     }
 

@@ -47,11 +47,18 @@
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" sm="6" md="3">
+                @* The VALUE is the number, because that is what the filter applies; the
+                   LABEL carries the name, because that is how a human recognises the
+                   customer. Binding the composite would filter on "9033502 - Acme" and
+                   match nothing. *@
                 <MudAutocomplete T="string" Value="custNum" ValueChanged="@OnCustomerChanged"
                                  Label="Customer" Variant="Variant.Outlined"
                                  SearchFunc="@SearchCustomers" Clearable="true"
                                  CoerceValue="true" ResetValueOnEmptyText="true"
-                                 MinCharacters="0" Dense="true" />
+                                 MinCharacters="0" Dense="true"
+                                 ToStringFunc="@CustomerLabel">
+                    <ItemTemplate Context="number">@CustomerLabel(number)</ItemTemplate>
+                </MudAutocomplete>
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
                 @* CoerceValue so a number read off a label is accepted even when it has not
@@ -310,13 +317,33 @@
         await Reload();
     }
 
+    /// <summary>
+    /// Names for the numbers most recently offered, so the list can show "number - name"
+    /// while the bound value stays the number.
+    /// </summary>
+    /// <remarks>
+    /// Accumulated rather than replaced per search: the control asks for the label of the
+    /// SELECTED value too, and that lookup happens after the suggestion list has moved on.
+    /// Clearing it each keystroke would make the chosen customer lose its name.
+    /// </remarks>
+    private readonly Dictionary<string, string?> customerNames = new(StringComparer.OrdinalIgnoreCase);
+
+    private string CustomerLabel(string? custNum) =>
+        !string.IsNullOrWhiteSpace(custNum)
+        && customerNames.TryGetValue(custNum, out string? name)
+        && !string.IsNullOrWhiteSpace(name)
+            ? $"{custNum} - {name}"
+            : custNum ?? string.Empty;
+
     private async Task<IEnumerable<string>> SearchCustomers(string? term, CancellationToken ct)
     {
         IReadOnlyList<CustomerOption> matches = await Search.CustomersAsync(siteRef, term, ct: ct);
 
-        // The number is the value the filter applies; the name is only there so a human
-        // recognises the row. Binding the display string would filter on "9033502 - Acme"
-        // and match nothing.
+        foreach (CustomerOption match in matches)
+        {
+            customerNames[match.CustNum] = match.CustomerName;
+        }
+
         return matches.Select(m => m.CustNum);
     }
 
