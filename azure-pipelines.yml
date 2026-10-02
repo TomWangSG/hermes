@@ -1,0 +1,142 @@
+trigger:
+  branches:
+    include:
+    - main
+    - master
+    - release/*
+    - develop
+    exclude:
+    - feature/*
+
+workspace:
+  clean: all
+
+pool:
+  name: 'Indium Local Agent Pool'
+
+pr:
+  branches:
+    include:
+    - '*'
+
+variables:
+- name: 'solution'
+  value: '**/*.sln'
+- name: 'buildPlatform'
+  value: 'Any CPU'
+- name: 'buildConfiguration'
+  value: 'Release'
+# Two deployables: the web app goes to IIS, the sync service is installed with
+# sc.exe. They are published separately so a deployment can move one without
+# the other - the mirror can be restarted without dropping user sessions.
+- name: 'webProjectName'
+  value: 'Hermes'
+- name: 'syncProjectName'
+  value: 'Hermes.Sync'
+
+steps:
+- checkout: self
+  fetchDepth: 0
+  persistCredentials: true
+
+# All three projects target net10.0, which is newer than the agents' default SDK.
+- task: UseDotNet@2
+  displayName: 'Use .NET SDK 10.x'
+  inputs:
+    packageType: 'sdk'
+    version: '10.x'
+
+- task: gitversion/setup@0
+  displayName: Install GitVersion
+  inputs:
+    versionSpec: '5.x'
+    preferLatestVersion: true
+
+- task: gitversion/execute@0
+  displayName: Determine Version
+
+- task: NuGetToolInstaller@1
+
+- task: NuGetAuthenticate@1
+  displayName: 'Authenticate NuGet Feeds'
+
+# feedsToUse config, because the build needs Indium Local Packages for the
+# shared chrome and the DevExpress feed for the grids - neither is on nuget.org.
+- task: NuGetCommand@2
+  displayName: 'dotnet restore'
+  inputs:
+    command: 'restore'
+    restoreSolution: '$(Solution)'
+    feedsToUse: 'config'
+    nugetConfigPath: '$(Build.SourcesDirectory)/nuget.config'
+
+- task: DotNetCoreCLI@2
+  displayName: 'dotnet build $(BuildConfiguration)'
+  inputs:
+    command: 'build'
+    arguments: '--configuration $(BuildConfiguration)'
+
+- task: DotNetCoreCLI@2
+  displayName: 'dotnet test $(BuildConfiguration)'
+  inputs:
+    command: 'test'
+    arguments: '--configuration $(BuildConfiguration)'
+
+# publishWebProjects is off on both publishes. Left at its default it would
+# discover Hermes.csproj on its own and silently ignore the project named in
+# the arguments, so Hermes.Sync would never be packaged.
+- task: DotNetCoreCLI@2
+  displayName: 'dotnet publish $(webProjectName)'
+  inputs:
+    command: publish
+    publishWebProjects: false
+    arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)/$(webProjectName)-$(Build.BuildId) $(webProjectName)/$(webProjectName).csproj --no-self-contained'
+    zipAfterPublish: true
+
+- task: PublishBuildArtifacts@1
+  displayName: 'publish $(webProjectName) artifact'
+  inputs:
+    targetPath: $(Build.ArtifactStagingDirectory)/$(webProjectName)-$(Build.BuildId).zip
+    ArtifactName: $(webProjectName)
+
+- task: DotNetCoreCLI@2
+  displayName: 'dotnet publish $(syncProjectName)'
+  inputs:
+    command: publish
+    publishWebProjects: false
+    arguments: '--configuration $(BuildConfiguration) --output $(Build.ArtifactStagingDirectory)/$(syncProjectName)-$(Build.BuildId) $(syncProjectName)/$(syncProjectName).csproj --no-self-contained'
+    zipAfterPublish: true
+
+- task: PublishBuildArtifacts@1
+  displayName: 'publish $(syncProjectName) artifact'
+  inputs:
+    targetPath: $(Build.ArtifactStagingDirectory)/$(syncProjectName)-$(Build.BuildId).zip
+    ArtifactName: $(syncProjectName)
+
+# Hermes owns its schema in numbered SQL scripts rather than EF migrations, so
+# nothing in the published output carries the database changes a release needs.
+# Shipping them as their own artifact is what lets whoever runs the deployment
+# see which scripts a build expects. Every script is guarded and re-runnable.
+- task: CopyFiles@2
+  displayName: 'stage SQL scripts and deployment helpers'
+  inputs:
+    SourceFolder: '$(Build.SourcesDirectory)'
+    Contents: |
+      Hermes/SQL/**/*
+      Deploy/**/*
+    TargetFolder: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId)'
+
+- task: ArchiveFiles@2
+  displayName: 'archive SQL scripts'
+  inputs:
+    rootFolderOrFile: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId)'
+    includeRootFolder: false
+    archiveType: zip
+    archiveFile: '$(Build.ArtifactStagingDirectory)/database-$(Build.BuildId).zip'
+    replaceExistingArchive: true
+
+- task: PublishBuildArtifacts@1
+  displayName: 'publish database artifact'
+  inputs:
+    targetPath: $(Build.ArtifactStagingDirectory)/database-$(Build.BuildId).zip
+    ArtifactName: database
