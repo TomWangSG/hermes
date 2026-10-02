@@ -28,10 +28,19 @@
             <RequirementImport Changed="@OnImported" />
         </MudTabPanel>
 
-        @* Last, because it is the least-used of the three and the most consequential:
-           the codes here are what the other two tabs and every import file refer to. *@
+        @* Last of the three configuration tabs, because it is the least-used and the most
+           consequential: the codes here are what the other two tabs and every import file
+           refer to. *@
         <MudTabPanel Text="Document Catalogue" Icon="@Icons.Material.Filled.LibraryBooks">
             <DocumentCatalogAdmin />
+        </MudTabPanel>
+
+        @* Separate from the three above: those configure what Hermes does for customers,
+           this configures the environment itself. On a deployed environment the tab
+           explains that there is nothing to set rather than offering a control that would
+           be ignored. *@
+        <MudTabPanel Text="Test Email" Icon="@Icons.Material.Filled.Science">
+            <TestEmailAdmin />
         </MudTabPanel>
     </MudTabs>
 

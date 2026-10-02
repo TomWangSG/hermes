@@ -38,7 +38,7 @@
     }
 </div>
 
-@if (Distribution.RedirectingTo is string redirect)
+@if (redirectingTo is string redirect)
 {
     @* Never let a tester believe a customer was mailed. *@
     <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" Icon="@Icons.Material.Filled.Science">
@@ -232,7 +232,7 @@ else
     <DialogContent>
         @if (plan is not null)
         {
-            @if (Distribution.RedirectingTo is string confirmRedirect)
+            @if (redirectingTo is string confirmRedirect)
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
                     Redirected to <b>@confirmRedirect</b> — the addresses below will not
@@ -320,6 +320,9 @@ else
     private int BatchCount =>
         history.Select(s => s.SendBatch).Distinct().Count();
 
+    /// <summary>Where mail is diverted, or null when it reaches the real recipients.</summary>
+    private string? redirectingTo;
+
     /// <summary>A packet at its send limit is a success, not a problem to warn about.</summary>
     private bool AlreadySent =>
         history.Count > 0 && history.Any(s => s.Status == SendStatus.Sent);
@@ -360,6 +363,11 @@ else
         {
             plan = await Distribution.PlanAsync(PacketId.Value);
             history = await Distribution.HistoryAsync(PacketId.Value);
+
+            // Read each time rather than once: an administrator can change the redirect
+            // while this circuit is open, and the banner claiming where mail goes has to
+            // be the address it will actually go to.
+            redirectingTo = await Distribution.RedirectingToAsync();
         }
         catch (Exception ex)
         {

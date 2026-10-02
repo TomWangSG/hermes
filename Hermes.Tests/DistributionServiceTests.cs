@@ -303,6 +303,55 @@ public sealed class DistributionServiceTests
             "The history records who the documents were MEANT for.");
     }
 
+    // ---------------------------------------------------------- the stored override
+    //
+    // The redirect address can be changed from the Admin screen, which writes an
+    // AppSetting. These cover the precedence between that and configuration, and that the
+    // environment still has the final say over both.
+
+    [TestMethod]
+    public async Task TheStoredAddressBeatsTheConfiguredOne()
+    {
+        // The point of the Admin screen: a tester points mail at themselves without a
+        // deployment and without editing appsettings.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "configured@indium.com", environment: "Development");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        Assert.AreEqual("tester@indium.com", await f.Service.RedirectingToAsync());
+    }
+
+    [TestMethod]
+    public async Task ClearingTheStoredAddressFallsBackToConfiguration()
+    {
+        // Clearing the field must restore the configured default, not switch redirection
+        // off - otherwise emptying a box on an Admin screen starts mailing real customers.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "configured@indium.com", environment: "Development");
+
+        AppSettingService settings = new(f.Factory, NullLogger<AppSettingService>.Instance);
+
+        await settings.SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+        await settings.SetAsync(AppSettingKey.EmailRedirectAllTo, null, "austin");
+
+        Assert.AreEqual("configured@indium.com", await f.Service.RedirectingToAsync());
+    }
+
+    [TestMethod]
+    public async Task AStoredAddressIsStillIgnoredOnADeployedEnvironment()
+    {
+        // The guard lives on the send path, not on the Admin screen that sets the value.
+        // A row written any other way - a restored database, a copied environment, a hand
+        // written INSERT - must not be able to divert a customer's documents.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Production");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        Assert.IsNull(await f.Service.RedirectingToAsync(),
+            "A stored redirect reached a deployed environment.");
+    }
+
     [TestMethod]
     public async Task Send_IgnoresTheRedirectOnADeployedEnvironment()
     {
@@ -707,6 +756,11 @@ public sealed class DistributionServiceTests
                         BaseUrl = "https://apis-dev.ica.com/EmailAPI/",
                         RedirectAllTo = redirectAllTo
                     }),
+                    // The real service, on the same in-memory database. These tests cover
+                    // the CONFIGURED redirect, so no setting is stored and it falls through
+                    // to EmailOptions - which is the behaviour that has to keep working now
+                    // that a stored value can override it.
+                    new AppSettingService(factory, NullLogger<AppSettingService>.Instance),
                     host.Object,
                     NullLogger<DistributionService>.Instance)
             };

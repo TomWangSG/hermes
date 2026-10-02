@@ -158,6 +158,11 @@ builder.Services.AddScoped<ICustomerConfigService, CustomerConfigService>();
 // seed script. Nothing here deletes - retiring a type deactivates it.
 builder.Services.AddScoped<IDocumentCatalogService, DocumentCatalogService>();
 
+// Operator-editable settings. Scoped and read per call rather than cached: a scope in
+// Blazor Server is the whole circuit, so caching would hold a value an administrator had
+// already changed.
+builder.Services.AddScoped<IAppSettingService, AppSettingService>();
+
 // "Not required for this shipment" - per packet, never per customer.
 builder.Services.AddScoped<IRequirementWaiverService, RequirementWaiverService>();
 

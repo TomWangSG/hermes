@@ -449,6 +449,26 @@ BEGIN
 END
 GO
 
+-- Settings a person changes from the Admin screen while the application is running,
+-- which is a different thing from configuration. appsettings and the app pool hold what
+-- an environment IS - its database, its Syteline instance, its mail host - and changing
+-- those is a deployment. This holds what someone decides without one.
+--
+-- Added after v1 first deployed. The script is guarded throughout, so an environment
+-- already carrying the schema picks this up simply by running it again.
+IF OBJECT_ID(N'dbo.AppSetting', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[AppSetting] (
+        [SettingKey]   NVARCHAR (100) NOT NULL,
+        [SettingValue] NVARCHAR (400) NULL,
+        [ModifiedOn]   DATETIME2 (3)  NOT NULL CONSTRAINT [DF_AppSetting_ModifiedOn] DEFAULT (SYSUTCDATETIME()),
+        [ModifiedBy]   NVARCHAR (100) NOT NULL,
+        CONSTRAINT [PK_AppSetting] PRIMARY KEY CLUSTERED ([SettingKey] ASC)
+    )
+    PRINT 'Created dbo.AppSetting';
+END
+GO
+
 IF OBJECT_ID(N'dbo.ShipmentDocument', N'U') IS NULL
 BEGIN
     CREATE TABLE [dbo].[ShipmentDocument] (
