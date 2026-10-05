@@ -1,0 +1,111 @@
+using AngleSharp.Dom;
+using Bunit;
+using Bunit.TestDoubles;
+using Hermes.Components;
+using Hermes.EFModels;
+using Hermes.Modules.Import;
+using Hermes.Modules.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Moq;
+using MudBlazor.Services;
+
+namespace Hermes.Tests;
+
+/// <summary>
+/// Every link a component renders to a Hermes HTTP endpoint must be relative to the
+/// application, not the site root.
+/// </summary>
+/// <remarks>
+/// Hermes is published as an IIS application under /Hermes, so "/admin/..." asks
+/// apps-&lt;env&gt;.ica.com for a path that only exists inside the application and the browser
+/// gets a 404 - which is exactly how the template download failed in Dev. Locally the
+/// application IS the site root, so a leading slash looks correct right up until deploy.
+/// The &lt;base href&gt; renders as "/Hermes/" deployed and "/" locally, and "./" resolves
+/// against it in both.
+/// </remarks>
+[TestClass]
+public sealed class ApplicationRelativeLinkTests : BunitContext
+{
+    [TestInitialize]
+    public void Setup()
+    {
+        JSInterop.Mode = JSRuntimeMode.Loose;
+
+        Services.AddMudServices();
+        Services.AddAuthorizationCore();
+        Services.AddLogging();
+    }
+
+    [TestMethod]
+    public void TheImportTemplateLinkIsRelativeToTheApplication()
+    {
+        AddAuthorization().SetAuthorized("HQ_SECURITY\\admin").SetPolicies("Admin");
+        Services.AddSingleton(Mock.Of<IRequirementImportService>());
+
+        IRenderedComponent<RequirementImport> rendered = Render<RequirementImport>();
+
+        IElement link = rendered.FindAll("a")
+            .Single(a => a.GetAttribute("href")!.Contains("requirements-template.csv"));
+
+        Assert.AreEqual("./admin/requirements-template.csv", link.GetAttribute("href"));
+    }
+
+    [TestMethod]
+    public void TheDocumentDownloadLinkIsRelativeToTheApplication()
+    {
+        AddAuthorization().SetAuthorized("HQ_SECURITY\\tester").SetPolicies("User");
+
+        Mock<IDocumentService> documents = new();
+        documents.SetupGet(d => d.AllowedExtensions).Returns([".pdf"]);
+        documents.SetupGet(d => d.MaxFileBytes).Returns(26_214_400);
+        Services.AddSingleton(documents.Object);
+        Services.AddSingleton(Mock.Of<IRequirementWaiverService>());
+
+        // Tooltips wrap the row's controls, and MudBlazor will not render one without a
+        // popover provider in the context.
+        Render<MudBlazor.MudPopoverProvider>();
+
+        IRenderedComponent<DocumentChecklist> rendered = Render<DocumentChecklist>(parameters => parameters
+            .Add(p => p.Checklist, ChecklistWithOneFile())
+            .Add(p => p.PacketId, 1)
+            .Add(p => p.CustomerLabel, "9033502 / ship-to 1"));
+
+        IElement link = rendered.FindAll("a")
+            .Single(a => a.GetAttribute("href")!.Contains("documents/"));
+
+        Assert.AreEqual("./documents/5?download=true", link.GetAttribute("href"));
+    }
+
+    private static Checklist ChecklistWithOneFile()
+    {
+        ChecklistItem item = new()
+        {
+            DocumentTypeId = 1,
+            Code = "PACKSLIP",
+            Name = "Packing Slip",
+            IsRequired = true,
+            Supplied =
+            [
+                new ShipmentDocument
+                {
+                    Id = 5,
+                    PacketId = 1,
+                    DocumentTypeId = 1,
+                    OriginalFileName = "slip.pdf",
+                    StoredFileName = "slip.pdf",
+                    StoredPath = @"x\slip.pdf",
+                    FileExtension = ".pdf",
+                    ContentType = "application/pdf",
+                    FileSizeBytes = 1024,
+                    Source = DocumentSource.Uploaded,
+                    UploadedOn = DateTime.UtcNow,
+                    UploadedBy = "dana"
+                }
+            ],
+            RecipientContacts = [new ChecklistRecipient("ap@example.com", null, RecipientType.To)]
+        };
+
+        return new Checklist { Items = [item], ConfigurationMissing = false };
+    }
+}

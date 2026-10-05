@@ -489,8 +489,11 @@
         builder.CloseComponent();
     };
 
+    // No leading slash: NavigateTo resolves a relative URL against the base URI, which is
+    // "/Hermes/" deployed and "/" locally. A leading slash resolves from the site root and
+    // would navigate out of the application.
     private void Open(TransactionSearchRow row) =>
-        Navigation.NavigateTo($"/shipment/{row.PacketId}");
+        Navigation.NavigateTo($"shipment/{row.PacketId}");
 
     private static Color DocumentStatusColour(string status) => status switch
     {
