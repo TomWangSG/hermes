@@ -502,8 +502,10 @@
         }
     }
 
+    // No leading slash - relative to the base URI, so this stays inside /Hermes when
+    // deployed. See the same call on the Dashboard.
     private void Open(TransactionSearchRow row) =>
-        Navigation.NavigateTo($"/shipment/{row.PacketId}");
+        Navigation.NavigateTo($"shipment/{row.PacketId}");
 
     private static Color DocumentStatusColour(string status) => status switch
     {

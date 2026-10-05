@@ -34,8 +34,11 @@
             </ActivatorContent>
         </MudFileUpload>
 
+        @* "./" - relative to the <base href>, not the site root. Hermes deploys as an IIS
+           application under /Hermes, so a leading slash asks apps-<env>.ica.com for a
+           template that only exists inside the application, and the browser gets a 404. *@
         <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Download"
-                   Href="/admin/requirements-template.csv" Target="_blank">
+                   Href="./admin/requirements-template.csv" Target="_blank">
             Download template
         </MudButton>
 

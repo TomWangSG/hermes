@@ -166,7 +166,7 @@ else
 
                             <MudTooltip Text="Download">
                                 <MudIconButton Icon="@Icons.Material.Filled.Download" Size="Size.Small"
-                                               Href="@($"/documents/{file.Id}?download=true")"
+                                               Href="@($"./documents/{file.Id}?download=true")"
                                                Target="_blank"
                                                aria-label="@($"Download {file.OriginalFileName}")" />
                             </MudTooltip>
@@ -495,7 +495,10 @@ else
 
     private void Preview(ChecklistItem item, ShipmentDocument file)
     {
-        previewUrl = $"/documents/{file.Id}";
+        // "./" - relative to the <base href>. See the download button above: deployed,
+        // Hermes lives under /Hermes, and a leading slash points the iframe at the site
+        // root instead of the application.
+        previewUrl = $"./documents/{file.Id}";
         previewTitle = $"{item.Name} — {file.OriginalFileName}";
         previewOpen = true;
     }
