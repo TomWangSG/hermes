@@ -286,6 +286,17 @@ app.MapGet("/documents/{id:int}", async (
     //
     // By extension rather than content type: the content type is derived from the file
     // name at upload, so checking it would be checking the same thing one step later.
+    //
+    // Hard-coded on purpose, and it was asked in review whether it should be
+    // configuration. It should not. This is a security control, not an operational
+    // preference: the list is a property of what browsers execute, not of Indium's
+    // document mix, so it does not vary by environment and it does not change as new file
+    // types become common. Making it configurable would mean one environment could
+    // reintroduce the whole problem - adding .svg or .html here is enough to run script on
+    // Hermes's origin as the signed-in user - with no review and no deployment to notice
+    // it. The failure mode of getting this list wrong in the other direction is that a
+    // file downloads instead of previewing, which is merely mildly annoying. Widening it
+    // is a code change, reviewed like one.
     bool rendersSafely = document.FileExtension.ToLowerInvariant()
         is ".pdf" or ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp";
 

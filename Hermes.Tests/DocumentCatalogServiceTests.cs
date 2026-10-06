@@ -93,6 +93,34 @@ public sealed class DocumentCatalogServiceTests
     }
 
     [TestMethod]
+    public async Task Create_RefusesSomethingThatIsNotAFileTypeAtAll()
+    {
+        // "." and ".." survive normalisation and store happily, and no upload can ever
+        // match them - Path.GetExtension never returns either. The result is a document
+        // type that refuses every file with nothing on the screen explaining why.
+        foreach (string nonsense in new[] { ".", "..", ".pdf,.", "a b", ".toolonganextension" })
+        {
+            CatalogResult result = await Service().CreateAsync(
+                Draft("COA", "Certificate") with { AllowedExtensions = nonsense }, "admin");
+
+            Assert.IsFalse(result.Ok, $"'{nonsense}' should not be accepted as a file type.");
+            StringAssert.Contains(result.Error, "file type");
+        }
+    }
+
+    [TestMethod]
+    public async Task Create_AcceptsTheShapesRealFileTypesTake()
+    {
+        // Digits lead some real extensions (.7z), and the leading dot is optional on the
+        // way in. Neither is malformed.
+        CatalogResult result = await Service().CreateAsync(
+            Draft("COA", "Certificate") with { AllowedExtensions = "7z, .PDF, docx" }, "admin");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual(".7z,.pdf,.docx", (await Service().LoadAsync()).Single().AllowedExtensions);
+    }
+
+    [TestMethod]
     public async Task Create_RefusesAFileTypeListTooLongToStore()
     {
         // The column holds 200 characters. Truncation would silently widen the list by

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Hermes.EFContexts;
 using Hermes.EFModels;
 using Hermes.Modules.Storage;
@@ -89,7 +90,7 @@ public interface IDocumentCatalogService
 /// history. Deactivating is the way out, and it is refused while customers still
 /// require the type - see <see cref="SetActiveAsync"/>.
 /// </remarks>
-public sealed class DocumentCatalogService(
+public sealed partial class DocumentCatalogService(
     IDbContextFactory<HermesContext> contextFactory,
     IOptions<DocumentStoreOptions> storeOptions,
     ILogger<DocumentCatalogService> logger) : IDocumentCatalogService
@@ -347,6 +348,22 @@ public sealed class DocumentCatalogService(
                 .Distinct()
                 .ToList();
 
+            // A dot and then letters or digits, which is what Path.GetExtension produces
+            // and therefore the only shape an upload can ever match. "." and ".." survive
+            // normalisation otherwise and store happily, leaving a document type that
+            // silently refuses every file with no hint as to why.
+            string[] malformed = parsed
+                .Where(e => !ExtensionShape().IsMatch(e))
+                .ToArray();
+
+            if (malformed.Length > 0)
+            {
+                problem = $"{string.Join(", ", malformed)} {(malformed.Length == 1 ? "is not a" : "are not")} "
+                        + "file type" + (malformed.Length == 1 ? "" : "s") + ". "
+                        + "A file type is a dot followed by letters or digits, like .pdf or .7z.";
+                return false;
+            }
+
             extensions = string.Join(",", parsed);
 
             // The column holds 200 characters. Truncation would silently widen the list
@@ -362,6 +379,10 @@ public sealed class DocumentCatalogService(
         problem = null;
         return true;
     }
+
+    /// <summary>A dot and then letters or digits - .pdf, .7z, .docx.</summary>
+    [GeneratedRegex(@"^\.[a-z0-9]{1,10}$", RegexOptions.IgnoreCase)]
+    private static partial Regex ExtensionShape();
 
     private static string? Blank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
