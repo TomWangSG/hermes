@@ -57,7 +57,10 @@ public sealed class ApplicationRelativeLinkTests : BunitContext
         AddAuthorization().SetAuthorized("HQ_SECURITY\\tester").SetPolicies("User");
 
         Mock<IDocumentService> documents = new();
-        documents.SetupGet(d => d.AllowedExtensions).Returns([".pdf"]);
+        // OfferedExtensions since the catalogue stopped gating uploads application-wide.
+        // The mock only has to satisfy the component, which reads it to build the file
+        // picker's filter; this test is about the href the row renders.
+        documents.SetupGet(d => d.OfferedExtensions).Returns([".pdf"]);
         documents.SetupGet(d => d.MaxFileBytes).Returns(26_214_400);
         Services.AddSingleton(documents.Object);
         Services.AddSingleton(Mock.Of<IRequirementWaiverService>());
