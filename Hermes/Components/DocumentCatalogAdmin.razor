@@ -207,15 +207,10 @@ else
         showInactive ? entries : entries.Where(e => e.IsActive);
 
     /// <summary>
-    /// The sentinel for "no restriction at all".
+    /// The entry standing for "no restriction at all". See <see cref="FileTypeSelection"/>,
+    /// which owns what ticking it does and what it stores.
     /// </summary>
-    /// <remarks>
-    /// Not an extension, which is why it cannot collide with one. Ticking every box in
-    /// the menu is NOT the same thing: the menu is nineteen types and an upload may be
-    /// any type at all, so a document restricted to the whole menu would still refuse a
-    /// .dwg. This value stores nothing, which is what actually means "anything".
-    /// </remarks>
-    private const string AllTypes = "*";
+    private const string AllTypes = FileTypeSelection.AllTypes;
 
     /// <summary>
     /// The menu, plus whatever this type already has stored. Never the sentinel.
@@ -232,42 +227,10 @@ else
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(e => e, StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>The chosen extensions, with the sentinel taken out.</summary>
-    private IEnumerable<string> ChosenExtensions() => draftExtensions.Where(e => e != AllTypes);
+    private bool AcceptsAnything => FileTypeSelection.AcceptsAnything(draftExtensions);
 
-    private bool AcceptsAnything => draftExtensions.Contains(AllTypes) || !ChosenExtensions().Any();
-
-    /// <summary>
-    /// Keeps "All file types" and the boxes below it telling the same story.
-    /// </summary>
-    /// <remarks>
-    /// Ticking All ticks everything, and unticking it clears everything - otherwise the
-    /// control would claim All was off while every box under it stayed on. Ticking the
-    /// last individual box turns All on by itself for the same reason, and that is not
-    /// cosmetic: All means no restriction, so a document with every box ticked has to
-    /// save as unrestricted rather than as a list that happens to be today's menu.
-    /// </remarks>
-    private void ExtensionsChanged(IEnumerable<string> values)
-    {
-        HashSet<string> chosen = new(values, StringComparer.OrdinalIgnoreCase);
-        bool wasOn = draftExtensions.Contains(AllTypes);
-        bool isOn = chosen.Contains(AllTypes);
-
-        if (isOn && !wasOn)
-        {
-            chosen = new(ExtensionOptions(), StringComparer.OrdinalIgnoreCase) { AllTypes };
-        }
-        else if (!isOn && wasOn)
-        {
-            chosen.Clear();
-        }
-        else if (ExtensionOptions().All(chosen.Contains))
-        {
-            chosen.Add(AllTypes);
-        }
-
-        draftExtensions = chosen;
-    }
+    private void ExtensionsChanged(IEnumerable<string> values) =>
+        draftExtensions = FileTypeSelection.Reconcile(values, ExtensionOptions(), draftExtensions);
 
     private string ExtensionSummary(List<string> selected) =>
         AcceptsAnything ? "All file types" : string.Join(", ", selected);
@@ -275,24 +238,8 @@ else
     private string ExtensionHelp() =>
         AcceptsAnything
             ? "Any file type is accepted for this document, including ones not listed here."
-            : $"Only {string.Join(", ", ChosenExtensions())} will be accepted for this document.";
-
-    /// <summary>
-    /// Splits the stored comma-separated list back into the selection.
-    /// </summary>
-    /// <remarks>
-    /// A type configured before the editor became a picker can name an extension the menu
-    /// does not offer. MudSelect drops a selected value with no matching item, so that
-    /// list would quietly shrink the moment somebody opened the dialog and pressed Save.
-    /// Anything stored is therefore offered too - see <see cref="ExtensionOptions"/>.
-    /// </remarks>
-    private static HashSet<string> SplitExtensions(string? stored) =>
-        string.IsNullOrWhiteSpace(stored)
-            ? []
-            : stored
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(e => e.ToLowerInvariant())
-                .ToHashSet();
+            : $"Only {string.Join(", ", FileTypeSelection.Extensions(draftExtensions))} "
+              + "will be accepted for this document.";
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
@@ -325,18 +272,7 @@ else
         draftDescription = entry?.Description;
         draftSource = entry?.TypicalSource;
         draftAcquisition = entry?.AcquisitionMethod;
-        draftExtensions = SplitExtensions(entry?.AllowedExtensions);
-
-        // Nothing stored means no restriction, so the dialog opens with All ticked and
-        // every box under it ticked with it. Opening on an empty control would read as a
-        // setting nobody had got round to rather than the deliberate default it is.
-        if (draftExtensions.Count == 0)
-        {
-            draftExtensions = new HashSet<string>(ExtensionOptions(), StringComparer.OrdinalIgnoreCase)
-            {
-                AllTypes
-            };
-        }
+        draftExtensions = FileTypeSelection.FromStored(entry?.AllowedExtensions, Catalog.OfferedExtensions);
 
         // A new type sorts after everything else rather than colliding at zero, which
         // would otherwise bury it among whatever else shares that order.
@@ -369,11 +305,7 @@ else
                 Description = draftDescription,
                 TypicalSource = draftSource,
                 AcquisitionMethod = draftAcquisition,
-                // Null, not the whole menu, when everything is chosen. Storing today's
-                // nineteen types would quietly refuse the twentieth.
-                AllowedExtensions = AcceptsAnything
-                    ? null
-                    : string.Join(",", ChosenExtensions()),
+                AllowedExtensions = FileTypeSelection.ToStored(draftExtensions),
                 SortOrder = draftSortOrder
             };
 
