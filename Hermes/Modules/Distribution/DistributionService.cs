@@ -137,6 +137,28 @@ public sealed class DistributionService(
     private readonly EmailOptions _email = emailOptions.Value;
 
     /// <summary>
+    /// A message while it is still being assembled. Mutable where
+    /// <see cref="DistributionMessage"/> is not, because CC and BCC recipients who cannot
+    /// carry a message of their own are folded into the messages that can.
+    /// </summary>
+    private sealed class CandidateMessage(List<ChecklistItem> items, List<ChecklistRecipient> recipients)
+    {
+        public List<ChecklistItem> Items { get; } = items;
+
+        public List<ChecklistRecipient> Recipients { get; } = recipients;
+
+        public bool HasToRecipient => Recipients.Any(
+            r => string.Equals(r.RecipientType, RecipientType.To, StringComparison.OrdinalIgnoreCase));
+
+        public DistributionMessage ToMessage() => new()
+        {
+            Recipients = Recipients.OrderBy(r => r.Email, StringComparer.OrdinalIgnoreCase).ToList(),
+            Documents = Items.SelectMany(i => i.Supplied).ToList(),
+            DocumentCodes = Items.Select(i => i.Code).ToList()
+        };
+    }
+
+    /// <summary>
     /// Whether a redirect may apply at all.
     /// </summary>
     /// <remarks>
@@ -282,29 +304,20 @@ public sealed class DistributionService(
             }
         }
 
-        List<DistributionMessage> messages = byRecipient
+        List<CandidateMessage> candidates = byRecipient
             .GroupBy(
                 // The signature of a message: which document types it carries.
                 pair => string.Join('|', pair.Value.Select(i => i.Code).OrderBy(c => c, StringComparer.Ordinal)),
                 StringComparer.Ordinal)
-            .Select(group =>
-            {
-                List<ChecklistItem> items = group.First().Value;
-
-                return new DistributionMessage
-                {
-                    Recipients = group
-                        .Select(pair => contactsByEmail[pair.Key])
-                        .OrderBy(r => r.Email, StringComparer.OrdinalIgnoreCase)
-                        .ToList(),
-                    Documents = items.SelectMany(i => i.Supplied).ToList(),
-                    DocumentCodes = items.Select(i => i.Code).ToList()
-                };
-            })
-            .OrderBy(m => string.Join(',', m.DocumentCodes), StringComparer.Ordinal)
+            .Select(group => new CandidateMessage(
+                group.First().Value,
+                group
+                    .Select(pair => contactsByEmail[pair.Key])
+                    .ToList()))
+            .OrderBy(c => string.Join(',', c.Items.Select(i => i.Code)), StringComparer.Ordinal)
             .ToList();
 
-        if (messages.Count == 0)
+        if (candidates.Count == 0)
         {
             return new DistributionPlan
             {
@@ -314,26 +327,103 @@ public sealed class DistributionService(
             };
         }
 
-        // A message whose recipients are all CC or BCC cannot be sent at all. Blocking
-        // the packet rather than dropping that one message: the documents have people
-        // configured to receive them, so quietly not sending would be worse than
-        // refusing and naming the fix. Customer Service changes one dropdown.
-        DistributionMessage[] unaddressed = messages.Where(m => m.HasNoToRecipient).ToArray();
+        // A candidate with nobody in To cannot be sent as a message of its own. That is
+        // not necessarily a misconfiguration: an archive mailbox set up to receive every
+        // document is entitled to a set no addressed recipient shares, so it always lands
+        // here, and "copy the archive on everything" is an ordinary thing to want.
+        //
+        // So rather than refuse outright, copy those recipients onto the messages that
+        // are going out anyway - but ONLY onto a message whose documents they are already
+        // entitled to receive. Attaching them to a message carrying anything beyond their
+        // entitlement would hand them a document they are not configured for, which is the
+        // same leak grouping by document set exists to prevent.
+        List<CandidateMessage> addressed = candidates.Where(c => c.HasToRecipient).ToList();
+        List<CandidateMessage> unaddressed = candidates.Where(c => !c.HasToRecipient).ToList();
 
-        if (unaddressed.Length > 0)
+        // Every document that a message going out already carries. A document the fold
+        // missed splits on this: inside the set it HAS an addressed recipient and the
+        // copy simply would not fit; outside it nobody is addressed for it at all. Those
+        // are different problems with different fixes, so they are reported separately
+        // rather than both as "everyone is CC or BCC", which is untrue of the first.
+        HashSet<string> addressedCodes = new(
+            addressed.SelectMany(a => a.Items.Select(i => i.Code)), StringComparer.OrdinalIgnoreCase);
+
+        List<string> unreachableCodes = [];
+        List<string> unreachableWho = [];
+        List<string> uncopyableCodes = [];
+        List<string> uncopyableWho = [];
+
+        foreach (CandidateMessage group in unaddressed)
         {
-            string codes = string.Join(", ", unaddressed.SelectMany(m => m.DocumentCodes).Distinct());
-            string who = string.Join(", ", unaddressed.SelectMany(m => m.Recipients).Select(r => r.Email).Distinct());
+            HashSet<string> entitled = new(group.Items.Select(i => i.Code), StringComparer.OrdinalIgnoreCase);
+            HashSet<string> covered = new(StringComparer.OrdinalIgnoreCase);
+
+            // Every eligible message, not the fewest that cover the documents. These
+            // recipients are copies on correspondence, so the record they want is of the
+            // mail that actually went out. Picking a minimal cover would leave them off an
+            // email that was genuinely sent, which is a worse answer for an archive than
+            // receiving a document twice because it was genuinely sent twice.
+            foreach (CandidateMessage target in addressed.Where(a => a.Items.All(i => entitled.Contains(i.Code))))
+            {
+                target.Recipients.AddRange(group.Recipients);
+
+                foreach (ChecklistItem item in target.Items)
+                {
+                    covered.Add(item.Code);
+                }
+            }
+
+            string[] emails = group.Recipients.Select(r => r.Email).ToArray();
+
+            foreach (string code in entitled.Where(code => !covered.Contains(code)))
+            {
+                if (addressedCodes.Contains(code))
+                {
+                    uncopyableCodes.Add(code);
+                    uncopyableWho.AddRange(emails);
+                }
+                else
+                {
+                    unreachableCodes.Add(code);
+                    unreachableWho.AddRange(emails);
+                }
+            }
+        }
+
+        static string List(IEnumerable<string> values) =>
+            string.Join(", ", values.Distinct(StringComparer.OrdinalIgnoreCase));
+
+        if (unreachableCodes.Count > 0 || uncopyableCodes.Count > 0)
+        {
+            List<string> reasons = [];
+
+            if (unreachableCodes.Count > 0)
+            {
+                reasons.Add(
+                    $"Everyone configured for {List(unreachableCodes)} is set as CC or BCC "
+                    + $"({List(unreachableWho)}), so there is nobody to address the email to. "
+                    + "At least one recipient must be set as To.");
+            }
+
+            if (uncopyableCodes.Count > 0)
+            {
+                reasons.Add(
+                    $"{List(uncopyableWho)} is set as CC or BCC for {List(uncopyableCodes)}, but "
+                    + "every message carrying those documents also carries documents they are not "
+                    + "configured to receive, so they cannot be copied on one without being sent "
+                    + "more than they are configured for. Set them as To, or configure them for "
+                    + "the rest of that message.");
+            }
 
             return new DistributionPlan
             {
-                Messages = messages,
+                Messages = addressed.Select(c => c.ToMessage()).ToList(),
                 UnroutedDocumentCodes = unrouted,
-                Blocked =
-                    $"Everyone configured for {codes} is set as CC or BCC ({who}), so there is "
-                    + "nobody to address the email to. At least one recipient must be set as To."
+                Blocked = string.Join(" ", reasons)
             };
         }
+
+        List<DistributionMessage> messages = addressed.Select(c => c.ToMessage()).ToList();
 
         // The ceiling applies per message, because each message is a separate mail. A
         // packet whose total exceeds the limit is still sendable if no single message does.
