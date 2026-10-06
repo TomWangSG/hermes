@@ -93,13 +93,18 @@ public sealed class AuditServiceTests
     [TestMethod]
     public async Task Upload_RecordsNothingWhenValidationFailsBeforeThePacketIsKnown()
     {
-        // An unusable extension is caught before anything about the shipment is loaded.
-        // Logging every mistyped file dialog would bury the events that matter.
+        // An empty file is caught before anything about the shipment is loaded. Logging
+        // every mistyped file dialog would bury the events that matter.
+        //
+        // This was an .exe until file types stopped being gated application-wide. The
+        // boundary it pins has not moved: what is checked before the packet is read is
+        // not audited, and what is checked after it - including the document type's own
+        // file-type list - is.
         (DocumentService documents, HermesContext context) = Build();
         (int packetId, int typeId) = Seed(context);
 
         UploadResult result = await documents.UploadAsync(
-            packetId, typeId, "malware.exe", Content("x"), 1, "dana");
+            packetId, typeId, "empty.pdf", Content(""), declaredSize: 0, "dana");
 
         Assert.IsFalse(result.Ok);
         Assert.AreEqual(0, (await Audit().ForPacketAsync(packetId)).Count);

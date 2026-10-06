@@ -34,7 +34,12 @@ public interface IDocumentService
     /// <summary>The document plus an open stream, or null when either is missing.</summary>
     Task<(ShipmentDocument Document, Stream Content)?> OpenAsync(int documentId, CancellationToken ct = default);
 
-    IReadOnlyList<string> AllowedExtensions { get; }
+    /// <summary>
+    /// The file types the pickers suggest. Not a restriction - an upload of any type is
+    /// accepted unless the document type names a list of its own.
+    /// </summary>
+    IReadOnlyList<string> OfferedExtensions { get; }
+
     long MaxFileBytes { get; }
 }
 
@@ -48,7 +53,7 @@ public sealed class DocumentService(
 {
     private readonly DocumentStoreOptions _options = storeOptions.Value;
 
-    public IReadOnlyList<string> AllowedExtensions => _options.AllowedExtensionList();
+    public IReadOnlyList<string> OfferedExtensions => _options.OfferedExtensionList();
 
     public long MaxFileBytes => _options.MaxFileBytes;
 
@@ -63,12 +68,11 @@ public sealed class DocumentService(
 
         string extension = Path.GetExtension(fileName).ToLowerInvariant();
 
-        if (!AllowedExtensions.Contains(extension))
-        {
-            return UploadResult.Rejected(
-                $"{extension} files are not accepted. Allowed: {string.Join(", ", AllowedExtensions)}.");
-        }
-
+        // No application-wide whitelist. A shipment carries whatever the customer, the
+        // carrier or the regulator produced, and a central list meant a document nobody
+        // anticipated could not be filed until someone deployed a configuration change.
+        // Restriction now lives on the document type, where an administrator can set it -
+        // see the per-type check below.
         if (declaredSize > MaxFileBytes)
         {
             return UploadResult.Rejected(
@@ -100,11 +104,10 @@ public sealed class DocumentService(
             return UploadResult.Rejected("That document type no longer exists.");
         }
 
-        // A document type may narrow the application's list - a certificate that must be
-        // a PDF rather than a phone photograph, say. Checked here rather than with the
-        // global list above because it needs the type, which needs the packet. The
-        // catalogue screen refuses a list that tries to WIDEN the global set, so this can
-        // only ever reject something the store would otherwise have taken.
+        // The only file-type restriction there is: what the document type names. A
+        // certificate that must be a PDF rather than a phone photograph, say. Checked here
+        // rather than at the top because it needs the type, which needs the packet.
+        // Nothing set means anything is accepted, which is the default for a new type.
         if (!string.IsNullOrWhiteSpace(type.AllowedExtensions))
         {
             string[] permitted = type.AllowedExtensions

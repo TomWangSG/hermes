@@ -68,26 +68,52 @@ public sealed class DocumentCatalogServiceTests
     }
 
     [TestMethod]
-    public async Task Create_RefusesAFileTypeTheApplicationWouldNeverAccept()
+    public async Task Create_AcceptsAFileTypeTheOfferedMenuDoesNotList()
     {
-        // A catalogue promising uploads that always fail is worse than no catalogue.
+        // The menu is what the picker offers, not a ceiling to stay inside. An
+        // administrator restricting a type to something nobody listed must not need a
+        // configuration change and a deployment to do it.
         CatalogResult result = await Service().CreateAsync(
-            Draft("COA", "Certificate") with { AllowedExtensions = ".pdf,.exe" }, "admin");
+            Draft("COA", "Certificate") with { AllowedExtensions = ".pdf,.dwg" }, "admin");
 
-        Assert.IsFalse(result.Ok);
-        StringAssert.Contains(result.Error, ".exe");
-        StringAssert.Contains(result.Error, "narrow");
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual(".pdf,.dwg", (await Service().LoadAsync()).Single().AllowedExtensions);
     }
 
     [TestMethod]
-    public async Task Create_AcceptsAFileTypeListThatNarrowsTheApplicationList()
+    public async Task Create_NormalisesTheFileTypeList()
     {
         CatalogResult result = await Service().CreateAsync(
-            Draft("COA", "Certificate") with { AllowedExtensions = "pdf" }, "admin");
+            Draft("COA", "Certificate") with { AllowedExtensions = "PDF, pdf , .Doc" }, "admin");
 
         Assert.IsTrue(result.Ok, result.Error);
-        Assert.AreEqual(".pdf", (await Service().LoadAsync()).Single().AllowedExtensions,
-            "The leading dot is added so the stored form matches what uploads compare against.");
+        Assert.AreEqual(".pdf,.doc", (await Service().LoadAsync()).Single().AllowedExtensions,
+            "The leading dot is added, case is dropped and duplicates collapse, so the "
+            + "stored form matches what uploads compare against.");
+    }
+
+    [TestMethod]
+    public async Task Create_RefusesAFileTypeListTooLongToStore()
+    {
+        // The column holds 200 characters. Truncation would silently widen the list by
+        // dropping its tail, which is the one failure mode that must not be quiet.
+        string tooMany = string.Join(",", Enumerable.Range(0, 60).Select(i => $".ex{i}"));
+
+        CatalogResult result = await Service().CreateAsync(
+            Draft("COA", "Certificate") with { AllowedExtensions = tooMany }, "admin");
+
+        Assert.IsFalse(result.Ok);
+        StringAssert.Contains(result.Error, "200");
+    }
+
+    [TestMethod]
+    public async Task Create_LeavesTheFileTypeListEmptyWhenNothingIsChosen()
+    {
+        CatalogResult result = await Service().CreateAsync(Draft("COA", "Certificate"), "admin");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.IsNull((await Service().LoadAsync()).Single().AllowedExtensions,
+            "Empty means any file type, which is the default for a new document type.");
     }
 
     [TestMethod]
@@ -271,7 +297,7 @@ public sealed class DocumentCatalogServiceTests
             Options.Create(new DocumentStoreOptions
             {
                 Root = @"C:\nowhere",
-                AllowedExtensions = ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
+                OfferedExtensions = ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png"
             }),
             NullLogger<DocumentCatalogService>.Instance);
 

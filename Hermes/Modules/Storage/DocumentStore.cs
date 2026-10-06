@@ -31,12 +31,30 @@ public sealed class DocumentStoreOptions
     [Range(1024, 1_073_741_824)]
     public long MaxFileBytes { get; set; } = 26_214_400;
 
-    public string AllowedExtensions { get; set; } = ".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png";
+    /// <summary>
+    /// The file types the catalogue screen offers when restricting a document type.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A menu, <b>not</b> a gate. Uploads accept any file type unless the document type
+    /// itself names a list - a shipment carries whatever the customer, the carrier or the
+    /// regulator produced, and a central whitelist meant an administrator could not accept
+    /// a new one without a deployment. This list only decides what the picker offers.
+    /// </para>
+    /// <para>
+    /// It was <c>AllowedExtensions</c> and it did gate uploads. The name changed with the
+    /// meaning: an "allowed" list that allows everything not on it would be read as a
+    /// restriction by the next person to open this file.
+    /// </para>
+    /// </remarks>
+    public string OfferedExtensions { get; set; } =
+        ".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.jpg,.jpeg,.png,.gif,.tif,.tiff,.zip,.eml,.msg,.xml,.htm,.html";
 
-    public string[] AllowedExtensionList() =>
-        AllowedExtensions
+    public string[] OfferedExtensionList() =>
+        OfferedExtensions
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(e => e.StartsWith('.') ? e.ToLowerInvariant() : $".{e.ToLowerInvariant()}")
+            .Distinct()
             .ToArray();
 }
 

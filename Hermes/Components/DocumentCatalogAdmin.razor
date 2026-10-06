@@ -82,8 +82,8 @@ else
                 }
             </MudTd>
             <MudTd DataLabel="File types">
-                @* Blank means the application-wide list applies, which is the usual case. *@
-                <MudText Typo="Typo.caption">@(entry.AllowedExtensions ?? "any accepted type")</MudText>
+                @* Blank means no restriction at all, which is the usual case. *@
+                <MudText Typo="Typo.caption">@(entry.AllowedExtensions ?? "any file type")</MudText>
             </MudTd>
             <MudTd DataLabel="In use">
                 <MudText Typo="Typo.caption">
@@ -157,9 +157,21 @@ else
         <MudTextField @bind-Value="draftAcquisition" Label="How it is obtained" Variant="Variant.Outlined"
                       Class="mb-3" />
 
-        <MudTextField @bind-Value="draftExtensions" Label="Accepted file types" Variant="Variant.Outlined"
-                      HelperText="Leave blank to accept anything the application allows. A list here can only narrow that."
-                      Class="mb-3" />
+        @* Select nothing and the document accepts any file, which is the default and the
+           usual case. This list is the ONLY file-type restriction Hermes applies, so an
+           empty selection has to read as deliberate rather than unfinished - hence the
+           chip text below rather than an empty box. *@
+        <MudSelect T="string" MultiSelection="true" SelectedValues="@draftExtensions"
+                   SelectedValuesChanged="@(v => draftExtensions = v.ToHashSet())"
+                   Label="Accepted file types" Variant="Variant.Outlined"
+                   Clearable="true" Dense="true" Class="mb-3"
+                   HelperText="@ExtensionHelp()"
+                   MultiSelectionTextFunc="@(selected => string.Join(", ", selected))">
+            @foreach (string extension in ExtensionOptions())
+            {
+                <MudSelectItem T="string" Value="@extension">@extension</MudSelectItem>
+            }
+        </MudSelect>
 
         <MudNumericField T="int" @bind-Value="draftSortOrder" Label="Sort order" Variant="Variant.Outlined"
                          HelperText="Lower numbers appear first on the checklist." />
@@ -187,11 +199,47 @@ else
     private string? draftDescription;
     private string? draftSource;
     private string? draftAcquisition;
-    private string? draftExtensions;
+    private IReadOnlyCollection<string> draftExtensions = [];
     private int draftSortOrder;
 
     private IEnumerable<CatalogEntry> Visible =>
         showInactive ? entries : entries.Where(e => e.IsActive);
+
+    /// <summary>
+    /// The menu, plus whatever this type already has stored.
+    /// </summary>
+    /// <remarks>
+    /// The second part matters: a list configured before the picker existed, or set when
+    /// the menu was shorter, would otherwise have no item to bind to and would be dropped
+    /// on the next save without anyone choosing to drop it.
+    /// </remarks>
+    private IEnumerable<string> ExtensionOptions() =>
+        Catalog.OfferedExtensions
+            .Concat(draftExtensions)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(e => e, StringComparer.OrdinalIgnoreCase);
+
+    private string ExtensionHelp() =>
+        draftExtensions.Count == 0
+            ? "Nothing selected — this document accepts any file type."
+            : $"Only {string.Join(", ", draftExtensions)} will be accepted for this document.";
+
+    /// <summary>
+    /// Splits the stored comma-separated list back into the selection.
+    /// </summary>
+    /// <remarks>
+    /// A type configured before the editor became a picker can name an extension the menu
+    /// does not offer. MudSelect drops a selected value with no matching item, so that
+    /// list would quietly shrink the moment somebody opened the dialog and pressed Save.
+    /// Anything stored is therefore offered too - see <see cref="ExtensionOptions"/>.
+    /// </remarks>
+    private static HashSet<string> SplitExtensions(string? stored) =>
+        string.IsNullOrWhiteSpace(stored)
+            ? []
+            : stored
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(e => e.ToLowerInvariant())
+                .ToHashSet();
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
@@ -224,7 +272,7 @@ else
         draftDescription = entry?.Description;
         draftSource = entry?.TypicalSource;
         draftAcquisition = entry?.AcquisitionMethod;
-        draftExtensions = entry?.AllowedExtensions;
+        draftExtensions = SplitExtensions(entry?.AllowedExtensions);
 
         // A new type sorts after everything else rather than colliding at zero, which
         // would otherwise bury it among whatever else shares that order.
@@ -257,7 +305,9 @@ else
                 Description = draftDescription,
                 TypicalSource = draftSource,
                 AcquisitionMethod = draftAcquisition,
-                AllowedExtensions = draftExtensions,
+                AllowedExtensions = draftExtensions.Count == 0
+                    ? null
+                    : string.Join(",", draftExtensions),
                 SortOrder = draftSortOrder
             };
 

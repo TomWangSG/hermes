@@ -278,12 +278,21 @@ app.MapGet("/documents/{id:int}", async (
 
     (ShipmentDocument document, Stream content) = found.Value;
 
-    // Inline for preview, attachment when explicitly downloading. The original file
-    // name is what the customer would recognise, so that is what is offered.
+    // Inline for preview, attachment when explicitly downloading - but only for the file
+    // types a browser renders without running anything. Uploads accept any file type, so
+    // without this an uploaded .html or .svg served inline would execute on Hermes's own
+    // origin, as the signed-in Windows user. Everything else downloads instead, which is
+    // what a browser does with a .docx anyway.
+    //
+    // By extension rather than content type: the content type is derived from the file
+    // name at upload, so checking it would be checking the same thing one step later.
+    bool rendersSafely = document.FileExtension.ToLowerInvariant()
+        is ".pdf" or ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp";
+
     return Results.File(
         content,
         document.ContentType,
-        fileDownloadName: download == true ? document.OriginalFileName : null,
+        fileDownloadName: download == true || !rendersSafely ? document.OriginalFileName : null,
         enableRangeProcessing: true);
 })
 .RequireAuthorization("User");
