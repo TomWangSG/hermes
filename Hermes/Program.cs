@@ -264,6 +264,7 @@ app.MapRazorPages();
 app.MapGet("/documents/{id:int}", async (
     int id,
     bool? download,
+    HttpContext http,
     IDocumentService documents,
     CancellationToken ct) =>
 {
@@ -278,33 +279,17 @@ app.MapGet("/documents/{id:int}", async (
 
     (ShipmentDocument document, Stream content) = found.Value;
 
-    // Inline for preview, attachment when explicitly downloading - but only for the file
-    // types a browser renders without running anything. Uploads accept any file type, so
-    // without this an uploaded .html or .svg served inline would execute on Hermes's own
-    // origin, as the signed-in Windows user. Everything else downloads instead, which is
-    // what a browser does with a .docx anyway.
+    // Inline for preview, attachment when explicitly downloading or when the type is not
+    // one a browser renders without running something in it. Either way the header
+    // carries the document's own name - see DocumentDisposition, which owns both halves
+    // of that decision so they can be tested.
     //
-    // By extension rather than content type: the content type is derived from the file
-    // name at upload, so checking it would be checking the same thing one step later.
-    //
-    // Hard-coded on purpose, and it was asked in review whether it should be
-    // configuration. It should not. This is a security control, not an operational
-    // preference: the list is a property of what browsers execute, not of Indium's
-    // document mix, so it does not vary by environment and it does not change as new file
-    // types become common. Making it configurable would mean one environment could
-    // reintroduce the whole problem - adding .svg or .html here is enough to run script on
-    // Hermes's origin as the signed-in user - with no review and no deployment to notice
-    // it. The failure mode of getting this list wrong in the other direction is that a
-    // file downloads instead of previewing, which is merely mildly annoying. Widening it
-    // is a code change, reviewed like one.
-    bool rendersSafely = document.FileExtension.ToLowerInvariant()
-        is ".pdf" or ".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".webp";
+    // Set here rather than through Results.File(fileDownloadName:), which only ever emits
+    // "attachment" and so cannot name a file it is also showing in place.
+    http.Response.Headers.ContentDisposition = DocumentDisposition.HeaderFor(
+        document.OriginalFileName, document.FileExtension, forceDownload: download == true);
 
-    return Results.File(
-        content,
-        document.ContentType,
-        fileDownloadName: download == true || !rendersSafely ? document.OriginalFileName : null,
-        enableRangeProcessing: true);
+    return Results.File(content, document.ContentType, enableRangeProcessing: true);
 })
 .RequireAuthorization("User");
 
