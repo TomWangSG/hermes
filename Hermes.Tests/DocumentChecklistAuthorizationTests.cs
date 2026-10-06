@@ -33,7 +33,7 @@ public sealed class DocumentChecklistAuthorizationTests : BunitContext
         Services.AddLogging();
 
         Mock<IDocumentService> documents = new();
-        documents.SetupGet(d => d.AllowedExtensions).Returns([".pdf"]);
+        documents.SetupGet(d => d.OfferedExtensions).Returns([".pdf"]);
         documents.SetupGet(d => d.MaxFileBytes).Returns(26_214_400);
 
         Services.AddSingleton(documents.Object);

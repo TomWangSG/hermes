@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Hermes.EFContexts;
 using Hermes.EFModels;
 using Hermes.Modules.Storage;
@@ -69,6 +70,15 @@ public interface IDocumentCatalogService
     /// </summary>
     Task<CatalogResult> SetActiveAsync(
         int documentTypeId, bool isActive, string user, CancellationToken ct = default);
+
+    /// <summary>
+    /// The file types the editor offers when restricting a document type.
+    /// </summary>
+    /// <remarks>
+    /// A menu, not a ceiling. Nothing refuses a type whose list is empty - that is the
+    /// default, and it means the document accepts any file.
+    /// </remarks>
+    IReadOnlyList<string> OfferedExtensions { get; }
 }
 
 /// <summary>
@@ -80,12 +90,14 @@ public interface IDocumentCatalogService
 /// history. Deactivating is the way out, and it is refused while customers still
 /// require the type - see <see cref="SetActiveAsync"/>.
 /// </remarks>
-public sealed class DocumentCatalogService(
+public sealed partial class DocumentCatalogService(
     IDbContextFactory<HermesContext> contextFactory,
     IOptions<DocumentStoreOptions> storeOptions,
     ILogger<DocumentCatalogService> logger) : IDocumentCatalogService
 {
     private readonly DocumentStoreOptions _store = storeOptions.Value;
+
+    public IReadOnlyList<string> OfferedExtensions => _store.OfferedExtensionList();
 
     public async Task<IReadOnlyList<CatalogEntry>> LoadAsync(
         bool includeInactive = true, CancellationToken ct = default)
@@ -327,32 +339,50 @@ public sealed class DocumentCatalogService(
 
         if (!string.IsNullOrWhiteSpace(draft.AllowedExtensions))
         {
-            string[] allowed = _store.AllowedExtensionList();
-
+            // Any file type may be named. There is no application-wide whitelist to stay
+            // inside any more: uploads accept whatever arrives unless the type restricts
+            // it, so this list is the restriction rather than a subset of one.
             List<string> parsed = draft.AllowedExtensions
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(e => e.StartsWith('.') ? e.ToLowerInvariant() : $".{e.ToLowerInvariant()}")
                 .Distinct()
                 .ToList();
 
-            // A per-type list can only NARROW the store's list. Permitting something the
-            // store refuses would produce a catalogue promising uploads that always fail.
-            string[] outside = parsed.Where(e => !allowed.Contains(e)).ToArray();
+            // A dot and then letters or digits, which is what Path.GetExtension produces
+            // and therefore the only shape an upload can ever match. "." and ".." survive
+            // normalisation otherwise and store happily, leaving a document type that
+            // silently refuses every file with no hint as to why.
+            string[] malformed = parsed
+                .Where(e => !ExtensionShape().IsMatch(e))
+                .ToArray();
 
-            if (outside.Length > 0)
+            if (malformed.Length > 0)
             {
-                problem = $"{string.Join(", ", outside)} cannot be accepted for any document. "
-                        + $"The application accepts {string.Join(", ", allowed)}; a document "
-                        + "type can only narrow that list, not widen it.";
+                problem = $"{string.Join(", ", malformed)} {(malformed.Length == 1 ? "is not a" : "are not")} "
+                        + "file type" + (malformed.Length == 1 ? "" : "s") + ". "
+                        + "A file type is a dot followed by letters or digits, like .pdf or .7z.";
                 return false;
             }
 
             extensions = string.Join(",", parsed);
+
+            // The column holds 200 characters. Truncation would silently widen the list
+            // by dropping its tail, so it is refused rather than trimmed.
+            if (extensions.Length > 200)
+            {
+                problem = "That is too many file types to store against one document type. "
+                        + "Keep the list under 200 characters, or leave it empty to accept anything.";
+                return false;
+            }
         }
 
         problem = null;
         return true;
     }
+
+    /// <summary>A dot and then letters or digits - .pdf, .7z, .docx.</summary>
+    [GeneratedRegex(@"^\.[a-z0-9]{1,10}$", RegexOptions.IgnoreCase)]
+    private static partial Regex ExtensionShape();
 
     private static string? Blank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

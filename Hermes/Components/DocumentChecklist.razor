@@ -186,7 +186,7 @@ else
                                            siblings alone — that is why it is here and
                                            not on the row. *@
                                         <MudFileUpload T="IBrowserFile" MaximumFileCount="1"
-                                                       Accept="@acceptAttribute"
+                                                       Accept="@AcceptFor(item)"
                                                        FilesChanged="@(f => Upload(item, f, replaces: file.Id))">
                                             <ActivatorContent>
                                                 <MudTooltip Text="@($"Replace {file.OriginalFileName}")">
@@ -264,7 +264,7 @@ else
                         <div style="position:relative;display:inline-block;">
                             <MudFileUpload T="IReadOnlyList<IBrowserFile>"
                                            FilesChanged="@(files => UploadMany(item, files))"
-                                           Accept="@acceptAttribute"
+                                           Accept="@AcceptFor(item)"
                                            MaximumFileCount="MaxFilesPerUpload"
                                            Hidden="false"
                                            Class="ma-0"
@@ -352,7 +352,7 @@ else
         <Authorized>
             <MudText Typo="Typo.caption" Class="d-block mt-2">
                 Drag files onto a row, or click it to browse.
-                Accepted: @string.Join(", ", Documents.AllowedExtensions) ·
+                Any file type, unless a row says otherwise ·
                 up to @(Documents.MaxFileBytes / 1024 / 1024) MB per file ·
                 up to @MaxFilesPerUpload files at a time.
                 A document can hold several files — a multi-page certificate, or one invoice
@@ -465,10 +465,17 @@ else
     private string waiverReason = WaiverReason.NotApplicable;
     private string? waiverNote;
 
-    private string acceptAttribute = "";
-
-    protected override void OnInitialized() =>
-        acceptAttribute = string.Join(",", Documents.AllowedExtensions);
+    /// <summary>
+    /// What the browser's file picker filters to for one row.
+    /// </summary>
+    /// <remarks>
+    /// Empty where the document type names no list, which is now the default - there is no
+    /// application-wide whitelist to fall back on, so filtering to one would hide files
+    /// the upload would have accepted. Where a type does restrict, the picker says so
+    /// before the technician chooses rather than after the server refuses.
+    /// </remarks>
+    private static string AcceptFor(ChecklistItem item) =>
+        string.IsNullOrWhiteSpace(item.AcceptedExtensions) ? "" : item.AcceptedExtensions;
 
     /// <summary>
     /// The drop target's appearance. Dashed by convention - it is what tells someone the

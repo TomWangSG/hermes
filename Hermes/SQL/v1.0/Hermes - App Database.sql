@@ -1073,33 +1073,63 @@ DECLARE @catalogue TABLE
     AllowedExtensions NVARCHAR(200), SortOrder INT, IsActive BIT
 );
 
+-- AllowedExtensions is NULL throughout, which means the document accepts any file
+-- type. It was '.pdf' on every row, which is how the catalogue shipped and which made
+-- the application-wide acceptance of any file type invisible: every document still
+-- refused everything but a PDF. A technician holding a .docx packing slip or a
+-- photographed certificate could not file it at all.
+--
+-- Restricting a type is now an administrator's decision on the Document Catalogue
+-- screen rather than something the install script decides for them.
 INSERT @catalogue (Code, Name, Description, TypicalSource, Acquisition, AllowedExtensions, SortOrder, IsActive) VALUES
-    (N'PACKSLIP', N'Packing Slip', NULL, N'Syteline', N'Manual', N'.pdf', 10, 1),
-    (N'COMMINV', N'Commercial Invoice', NULL, N'Syteline', N'Manual', N'.pdf', 20, 1),
-    (N'PROFORMA', N'Pro Forma/Credit Memo/Invoice', NULL, N'Syteline', N'Manual', N'.pdf', 30, 1),
-    (N'COO', N'Certificate of Origin', NULL, N'Syteline', N'Manual', N'.pdf', 40, 1),
-    (N'USMCA', N'USMCA', NULL, N'Syteline', N'Manual', N'.pdf', 50, 1),
-    (N'SHIPNOTIF', N'Ship Notification', NULL, N'Piyovi TMS; Syteline (DocTrac)', N'Manual', N'.pdf', 60, 1),
-    (N'BOL', N'Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 70, 1),
-    (N'CBOL', N'Carrier Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 80, 1),
-    (N'MBOL', N'Master Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 90, 1),
-    (N'CMANIFEST', N'Carrier Manifest', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 100, 1),
-    (N'MANIFEST', N'Manifest', NULL, N'N/A', N'Manual', N'.pdf', 110, 1),
-    (N'SHIPLBL', N'Ship Label', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 120, 1),
-    (N'ADG', N'Air Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 130, 1),
-    (N'GDG', N'Ground Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 140, 1),
-    (N'CCINV', N'Commercial Carrier Invoice', NULL, N'Piyovi TMS', N'Manual', N'.pdf', 150, 1),
-    (N'CCONSINV', N'Commercial Consular Invoice', NULL, N'Shipping Technician', N'Manual', N'.pdf', 160, 1),
-    (N'SLI', N'Shipper''s Letter(s) of Instruction', NULL, N'Shipping Technician', N'Manual', N'.pdf', 170, 1),
-    (N'KCOO', N'Korea Certificate of Origin', NULL, N'Shipping Technician', N'Manual', N'.pdf', 180, 1),
-    (N'CUSTOMDOC', N'Custom Document', NULL, N'Shipping Technician', N'Manual', N'.pdf', 190, 1),
-    (N'COA', N'Certificate of Analysis', NULL, N'Web Application', N'Manual', N'.pdf', 200, 1),
-    (N'SDS', N'(M)SDS', NULL, N'Web Application', N'Manual', N'.pdf', 210, 1);
+    (N'PACKSLIP', N'Packing Slip', NULL, N'Syteline', N'Manual', NULL, 10, 1),
+    (N'COMMINV', N'Commercial Invoice', NULL, N'Syteline', N'Manual', NULL, 20, 1),
+    (N'PROFORMA', N'Pro Forma/Credit Memo/Invoice', NULL, N'Syteline', N'Manual', NULL, 30, 1),
+    (N'COO', N'Certificate of Origin', NULL, N'Syteline', N'Manual', NULL, 40, 1),
+    (N'USMCA', N'USMCA', NULL, N'Syteline', N'Manual', NULL, 50, 1),
+    (N'SHIPNOTIF', N'Ship Notification', NULL, N'Piyovi TMS; Syteline (DocTrac)', N'Manual', NULL, 60, 1),
+    (N'BOL', N'Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 70, 1),
+    (N'CBOL', N'Carrier Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 80, 1),
+    (N'MBOL', N'Master Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 90, 1),
+    (N'CMANIFEST', N'Carrier Manifest', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 100, 1),
+    (N'MANIFEST', N'Manifest', NULL, N'N/A', N'Manual', NULL, 110, 1),
+    (N'SHIPLBL', N'Ship Label', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 120, 1),
+    (N'ADG', N'Air Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 130, 1),
+    (N'GDG', N'Ground Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 140, 1),
+    (N'CCINV', N'Commercial Carrier Invoice', NULL, N'Piyovi TMS', N'Manual', NULL, 150, 1),
+    (N'CCONSINV', N'Commercial Consular Invoice', NULL, N'Shipping Technician', N'Manual', NULL, 160, 1),
+    (N'SLI', N'Shipper''s Letter(s) of Instruction', NULL, N'Shipping Technician', N'Manual', NULL, 170, 1),
+    (N'KCOO', N'Korea Certificate of Origin', NULL, N'Shipping Technician', N'Manual', NULL, 180, 1),
+    (N'CUSTOMDOC', N'Custom Document', NULL, N'Shipping Technician', N'Manual', NULL, 190, 1),
+    (N'COA', N'Certificate of Analysis', NULL, N'Web Application', N'Manual', NULL, 200, 1),
+    (N'SDS', N'(M)SDS', NULL, N'Web Application', N'Manual', NULL, 210, 1);
 
 INSERT dbo.DocumentType (Code, Name, Description, TypicalSource, AcquisitionMethod, AllowedExtensions, SortOrder, IsActive, CreatedOn, CreatedBy)
 SELECT c.Code, c.Name, c.Description, c.TypicalSource, c.Acquisition, c.AllowedExtensions, c.SortOrder, c.IsActive, SYSUTCDATETIME(), N'install'
 FROM   @catalogue c
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.DocumentType d WHERE d.Code = c.Code);
+
+-- Environments installed before the catalogue stopped restricting file types still hold
+-- '.pdf' on every row, so they would keep refusing everything else no matter what the
+-- application now allows. Clear it.
+--
+-- Deliberately narrow. Only rows this script created (CreatedBy = 'install') and that
+-- nobody has edited since (ModifiedOn IS NULL) are touched, and only where the value is
+-- still exactly the seeded '.pdf'. An administrator who has restricted a type on purpose
+-- keeps their restriction, including through a re-run - the script is run again on every
+-- deployment, and silently undoing someone's configuration each time would be worse than
+-- the problem being fixed.
+UPDATE dbo.DocumentType
+SET    AllowedExtensions = NULL
+WHERE  AllowedExtensions = N'.pdf'
+AND    CreatedBy = N'install'
+AND    ModifiedOn IS NULL
+AND    Code IN (SELECT Code FROM @catalogue);
+
+IF @@ROWCOUNT > 0
+    PRINT N'Cleared the seeded .pdf restriction from the document catalogue.';
+ELSE
+    PRINT N'Document catalogue file types already unrestricted or set by an administrator.';
 DECLARE @typeCount INT = (SELECT COUNT(*) FROM dbo.DocumentType);
 PRINT CONCAT('Document catalogue: ', @typeCount, ' type(s)');
 GO

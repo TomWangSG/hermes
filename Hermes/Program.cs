@@ -264,6 +264,7 @@ app.MapRazorPages();
 app.MapGet("/documents/{id:int}", async (
     int id,
     bool? download,
+    HttpContext http,
     IDocumentService documents,
     CancellationToken ct) =>
 {
@@ -278,13 +279,17 @@ app.MapGet("/documents/{id:int}", async (
 
     (ShipmentDocument document, Stream content) = found.Value;
 
-    // Inline for preview, attachment when explicitly downloading. The original file
-    // name is what the customer would recognise, so that is what is offered.
-    return Results.File(
-        content,
-        document.ContentType,
-        fileDownloadName: download == true ? document.OriginalFileName : null,
-        enableRangeProcessing: true);
+    // Inline for preview, attachment when explicitly downloading or when the type is not
+    // one a browser renders without running something in it. Either way the header
+    // carries the document's own name - see DocumentDisposition, which owns both halves
+    // of that decision so they can be tested.
+    //
+    // Set here rather than through Results.File(fileDownloadName:), which only ever emits
+    // "attachment" and so cannot name a file it is also showing in place.
+    http.Response.Headers.ContentDisposition = DocumentDisposition.HeaderFor(
+        document.OriginalFileName, document.FileExtension, forceDownload: download == true);
+
+    return Results.File(content, document.ContentType, enableRangeProcessing: true);
 })
 .RequireAuthorization("User");
 
