@@ -624,6 +624,84 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public async Task Plan_CopiesACatchAllBlindRecipientOntoTheMessagesThatAreGoingOutAnyway()
+    {
+        // An archive mailbox configured for EVERY document is entitled to a set no
+        // addressed recipient shares, so it can never share their message and always
+        // lands in one of its own. Refusing the packet for that would make "copy the
+        // archive on everything" impossible to configure - so it is copied onto the real
+        // messages instead.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(coa);
+        f.AddRequirement(slip);
+
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(slip, "receiving@example.com");
+        f.AddContact(null, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsTrue(plan.CanSend, plan.Blocked);
+        Assert.AreEqual(2, plan.Messages.Count, "The archive must not add a message of its own.");
+
+        foreach (DistributionMessage message in plan.Messages)
+        {
+            CollectionAssert.AreEqual(new[] { "archive@example.com" },
+                message.Bcc.Select(r => r.Email).ToArray(),
+                "The archive is blind-copied on every message, not addressed.");
+            Assert.AreEqual(1, message.To.Count, "The configured To recipient is unchanged.");
+        }
+
+        CollectionAssert.AreEquivalent(
+            new[] { "quality@example.com", "receiving@example.com" },
+            plan.Messages.SelectMany(m => m.To).Select(r => r.Email).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Plan_WillNotCopyABlindRecipientOntoAMessageCarryingDocumentsTheyAreNotConfiguredFor()
+    {
+        // The reason messages group by document set at all: a contact set up for the
+        // certificate must not receive the invoice. Folding a BCC recipient in must not
+        // become a way round that, so a message carrying anything beyond their
+        // entitlement is left alone and the packet blocks instead.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(coa);
+        f.AddRequirement(slip);
+
+        // One addressed recipient receives both documents in one message.
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(slip, "quality@example.com");
+
+        // The archive is configured for the certificate only.
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend, "Copying the archive here would hand it the packing slip.");
+        StringAssert.Contains(plan.Blocked, "COA");
+
+        Assert.IsFalse(
+            plan.Messages.Any(m => m.Recipients.Any(r => r.Email == "archive@example.com")),
+            "The archive must not appear on a message carrying the packing slip.");
+    }
+
+    [TestMethod]
     public async Task Plan_TreatsAnAddressConfiguredTwiceAsTheMoreVisibleOfTheTwo()
     {
         // Someone listed as both To and BCC is expected to be seen. Demoting them to
