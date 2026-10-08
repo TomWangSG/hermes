@@ -353,6 +353,54 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public async Task Send_OnTestingGoesToTheAddressSetOnTheAdminTab()
+    {
+        // Testing runs against pilot Syteline, whose contacts are real customers'. The
+        // address a tester enters on the Test Email tab is where everything must go.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Testing");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual("tester@indium.com", f.Sent.Single().Recipients.Single().Address);
+        Assert.AreEqual(0, f.Sent[0].Cc.Count + f.Sent[0].Bcc.Count, "Nobody else may be copied.");
+        StringAssert.Contains(f.Sent[0].Subject, "[TEST]");
+    }
+
+    [TestMethod]
+    public async Task Send_OnTestingWithNoAddressIsRefusedAndMailsNobody()
+    {
+        // Fail closed. On Development an empty redirect mails the real contacts; on
+        // Testing that would mail a customer, so the send must be refused instead.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Testing");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        Assert.AreEqual(0, f.Sent.Count, "A customer was mailed from Testing.");
+        StringAssert.Contains(result.Error, "Test Email");
+    }
+
+    [TestMethod]
     public async Task Send_IgnoresTheRedirectOnADeployedEnvironment()
     {
         // A redirect left in configuration on Production would divert every customer's
