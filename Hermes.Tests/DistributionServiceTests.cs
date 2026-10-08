@@ -379,11 +379,17 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
-    public async Task Send_OnTestingWithNoAddressIsRefusedAndMailsNobody()
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("   ")]
+    public async Task Send_OnTestingWithNoAddressIsRefusedAndMailsNobody(string? configured)
     {
         // Fail closed. On Development an empty redirect mails the real contacts; on
         // Testing that would mail a customer, so the send must be refused instead.
-        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Testing");
+        //
+        // "" is what appsettings.json actually ships, so it must count as no address -
+        // ResolveRedirectAsync is what turns it into null for the guard to see.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: configured, environment: "Testing");
 
         DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
         f.AddRequirement(coa);
