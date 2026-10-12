@@ -1,0 +1,273 @@
+@using Hermes.Modules.Piyovi
+
+@inject IPiyoviRetrievalService Piyovi
+@inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject ILogger<PiyoviDocumentPull> Logger
+
+@*
+    Pulls the packet's carrier paperwork from Piyovi.
+
+    One click by design: everything Piyovi holds that this packet's checklist asks for is
+    listed already ticked, and the technician only has to act where a document could be
+    filed two ways - a commercial invoice or a carrier invoice, a bill of lading or a
+    carrier bill of lading. Nothing is pulled until they press Add.
+
+    Renders nothing when Piyovi is not configured here, so an environment without a key
+    looks exactly as it did before Piyovi existed.
+*@
+
+@if (Piyovi.IsAvailable)
+{
+    @if (offer is null)
+    {
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.CloudDownload"
+                   Disabled="@loading" OnClick="@FindAsync" Class="mb-3">
+            @(loading ? "Searching Piyovi..." : "Get from Piyovi")
+        </MudButton>
+    }
+    else
+    {
+        <MudPaper Outlined="true" Class="pa-3 mb-3">
+            <div class="d-flex align-center mb-2" style="gap:8px;">
+                <MudIcon Icon="@Icons.Material.Filled.CloudDownload" Size="Size.Small" />
+                <MudText Typo="Typo.subtitle2">From Piyovi</MudText>
+                <MudSpacer />
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                               aria-label="Close" OnClick="@Close" Disabled="@pulling" />
+            </div>
+
+            @if (offer.Error is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@offer.Error</MudAlert>
+            }
+            else if (offer.Items.Count == 0)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true">
+                    @if (offer.ShipmentCount == 0)
+                    {
+                        <span>Piyovi has no shipment for this order.</span>
+                    }
+                    else
+                    {
+                        <span>
+                            Piyovi has @offer.ShipmentCount shipment@(offer.ShipmentCount == 1 ? "" : "s")
+                            for this order, but no document this customer needs.
+                        </span>
+                    }
+                </MudAlert>
+            }
+            else
+            {
+                <MudSimpleTable Dense="true" Hover="true" Elevation="0" Class="mb-2">
+                    <thead>
+                        <tr>
+                            <th style="width:1%"></th>
+                            <th>Document</th>
+                            <th>Shipment</th>
+                            <th>File as</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (PiyoviOfferItem item in offer.Items)
+                        {
+                            Row row = rows[item.DocumentId];
+                            <tr>
+                                <td>
+                                    <MudCheckBox T="bool" Value="@row.Selected" Dense="true"
+                                                 ValueChanged="@(v => row.Selected = v)"
+                                                 Disabled="@(item.AlreadyAttached || pulling)"
+                                                 aria-label="@($"Add {item.FileName}")" />
+                                </td>
+                                <td>
+                                    <MudText Typo="Typo.body2">@item.FileName</MudText>
+                                    <MudText Typo="Typo.caption" Class="d-block">
+                                        @item.PiyoviType@(item.IsLabel ? " · label, converted to PDF" : "")
+                                    </MudText>
+                                    @if (item.AlreadyAttached)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Class="ma-0 mt-1" Color="Color.Success"
+                                                 Variant="Variant.Outlined">Already attached</MudChip>
+                                    }
+                                </td>
+                                <td>
+                                    <MudText Typo="Typo.body2">@(item.ShipmentReference ?? "—")</MudText>
+                                    <MudText Typo="Typo.caption" Class="d-block">
+                                        @(item.ShipmentDate?.ToString("d MMM yyyy") ?? "no date")@(item.Carrier is null ? "" : $" · {item.Carrier}")@(item.Tracking is null ? "" : $" · {item.Tracking}")
+                                    </MudText>
+                                    @if (!item.MatchesShipDate)
+                                    {
+                                        @* Not ticked: an order that ships twice has a
+                                           Piyovi shipment for each date, and only one
+                                           of them is this packet. *@
+                                        <MudChip T="string" Size="Size.Small" Class="ma-0 mt-1" Color="Color.Warning"
+                                                 Variant="Variant.Outlined">Different ship date</MudChip>
+                                    }
+                                </td>
+                                <td style="min-width:220px">
+                                    @if (item.IsAmbiguous)
+                                    {
+                                        <MudSelect T="int?" Value="@row.DocumentTypeId" Dense="true"
+                                                   ValueChanged="@(v => row.DocumentTypeId = v)"
+                                                   Placeholder="Choose..." Variant="Variant.Outlined"
+                                                   Margin="Margin.Dense" Disabled="@(item.AlreadyAttached || pulling)"
+                                                   Error="@(row.Selected && row.DocumentTypeId is null)"
+                                                   aria-label="@($"File {item.FileName} as")">
+                                            @foreach (PiyoviCandidate candidate in item.Candidates)
+                                            {
+                                                <MudSelectItem T="int?" Value="@candidate.DocumentTypeId">
+                                                    @candidate.Name
+                                                </MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    }
+                                    else
+                                    {
+                                        <MudText Typo="Typo.body2">@item.Candidates[0].Name</MudText>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+
+                <div class="d-flex flex-wrap align-center" style="gap:12px;">
+                    @if (offer.NotRequiredCount > 0)
+                    {
+                        <MudText Typo="Typo.caption">
+                            @offer.NotRequiredCount other document@(offer.NotRequiredCount == 1 ? "" : "s")
+                            in Piyovi @(offer.NotRequiredCount == 1 ? "is" : "are") not needed by this customer.
+                        </MudText>
+                    }
+                    @if (UnchosenCount > 0)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Warning">
+                            Choose what @(UnchosenCount == 1 ? "1 document is" : $"{UnchosenCount} documents are") filed as.
+                        </MudText>
+                    }
+                    <MudSpacer />
+                    <MudButton OnClick="@Close" Disabled="@pulling">Cancel</MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                               Disabled="@(!CanPull)" OnClick="@PullAsync">
+                        @(pulling ? "Adding..." : $"Add {SelectedCount}")
+                    </MudButton>
+                </div>
+            }
+        </MudPaper>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public int PacketId { get; set; }
+
+    /// <summary>Raised after documents are added, so the checklist reloads.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private PiyoviOffer? offer;
+    private Dictionary<string, Row> rows = [];
+    private bool loading;
+    private bool pulling;
+
+    private sealed class Row
+    {
+        public bool Selected { get; set; }
+        public int? DocumentTypeId { get; set; }
+    }
+
+    private int SelectedCount => rows.Values.Count(r => r.Selected);
+
+    private int UnchosenCount => rows.Values.Count(r => r.Selected && r.DocumentTypeId is null);
+
+    private bool CanPull => !pulling && SelectedCount > 0 && UnchosenCount == 0;
+
+    private async Task FindAsync()
+    {
+        loading = true;
+
+        try
+        {
+            PiyoviOffer found = await Piyovi.FindAsync(PacketId);
+
+            // Ambiguous rows start with no type rather than a guess: the point of asking
+            // is that Hermes cannot tell a commercial invoice from a carrier invoice.
+            rows = found.Items.ToDictionary(
+                i => i.DocumentId,
+                i => new Row
+                {
+                    Selected = i.Preselected,
+                    DocumentTypeId = i.IsAmbiguous ? null : i.Candidates[0].DocumentTypeId
+                });
+
+            offer = found;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Piyovi search failed for packet {PacketId}.", PacketId);
+            Snackbar.Add("Could not search Piyovi. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task PullAsync()
+    {
+        pulling = true;
+
+        try
+        {
+            List<PiyoviPullRequest> requests = rows
+                .Where(r => r.Value.Selected && r.Value.DocumentTypeId is not null)
+                .Select(r => new PiyoviPullRequest(r.Key, r.Value.DocumentTypeId!.Value))
+                .ToList();
+
+            PiyoviPullResult result = await Piyovi.PullAsync(PacketId, requests, await CurrentUserAsync());
+
+            if (result.Added.Count > 0)
+            {
+                Snackbar.Add(
+                    $"Added {result.Added.Count} document{(result.Added.Count == 1 ? "" : "s")} from Piyovi.",
+                    Severity.Success);
+            }
+
+            foreach (string problem in result.Problems)
+            {
+                Snackbar.Add(problem, Severity.Warning);
+            }
+
+            offer = null;
+            rows = [];
+
+            if (result.Added.Count > 0)
+            {
+                await Changed.InvokeAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Piyovi pull failed for packet {PacketId}.", PacketId);
+            Snackbar.Add("Could not add the documents from Piyovi. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            pulling = false;
+        }
+    }
+
+    private void Close()
+    {
+        offer = null;
+        rows = [];
+    }
+
+    private async Task<string> CurrentUserAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        string? name = state.User.Identity?.Name;
+
+        // UploadedBy is the audit trail; never write it blank.
+        return string.IsNullOrWhiteSpace(name) ? "unknown" : name;
+    }
+}

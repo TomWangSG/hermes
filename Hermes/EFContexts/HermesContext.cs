@@ -46,6 +46,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.Property(e => e.TypicalSource).HasMaxLength(50);
             entity.Property(e => e.AcquisitionMethod).HasMaxLength(30);
             entity.Property(e => e.AllowedExtensions).HasMaxLength(200);
+            entity.Property(e => e.PiyoviDocumentTypes).HasMaxLength(200);
             entity.Property(e => e.CreatedBy).HasMaxLength(100).IsRequired();
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
             entity.HasIndex(e => e.Code).IsUnique();

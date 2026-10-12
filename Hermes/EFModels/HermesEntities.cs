@@ -18,6 +18,14 @@ public class DocumentType
     public string? TypicalSource { get; set; }
     public string? AcquisitionMethod { get; set; }
     public string? AllowedExtensions { get; set; }
+
+    /// <summary>
+    /// Piyovi <c>documentType</c> values that may be filed as this type, comma separated,
+    /// or null for none. Data rather than code so an administrator can start pulling a
+    /// type from Piyovi - or stop - without a release.
+    /// </summary>
+    public string? PiyoviDocumentTypes { get; set; }
+
     public int SortOrder { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedOn { get; set; }
@@ -275,7 +283,10 @@ public class ShipmentDocument
     public long FileSizeBytes { get; set; }
     public string? ContentHash { get; set; }
 
-    /// <summary><c>Uploaded</c> or <c>Generated</c>. Always Uploaded in version one.</summary>
+    /// <summary>
+    /// <c>Uploaded</c> when a person supplied the file, <c>Generated</c> when Hermes
+    /// retrieved it from <see cref="SourceSystem"/>.
+    /// </summary>
     public string Source { get; set; } = DocumentSource.Uploaded;
 
     public string? SourceSystem { get; set; }

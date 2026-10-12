@@ -64,6 +64,16 @@ else
         }
     </div>
 
+    @* Adding documents, so Shipping like every other change on this screen. *@
+    @if (PacketId is not null)
+    {
+        <AuthorizeView Policy="Shipping">
+            <Authorized>
+                <PiyoviDocumentPull PacketId="@PacketId.Value" Changed="@Changed" />
+            </Authorized>
+        </AuthorizeView>
+    }
+
     <MudTable Items="@Checklist.Items" Dense="true" Hover="true" Elevation="0" Bordered="true"
               T="ChecklistItem">
         <HeaderContent>

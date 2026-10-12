@@ -3,11 +3,13 @@ using Hermes.EFContexts;
 using Hermes.EFModels;
 using Hermes.Modules.Distribution;
 using Hermes.Modules.Import;
+using Hermes.Modules.Piyovi;
 using Hermes.Modules.Services;
 using Hermes.Modules.Storage;
 using Hermes.Modules.Syteline;
 using Indium.Common.EFContexts;
 using Indium.Common.Modules.Auth;
+using Indium.Piyovi;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using MudBlazor.Services;
@@ -255,6 +257,12 @@ builder.Services.AddHttpClient<IEmailApiClient, EmailApiClient>((provider, http)
 });
 
 builder.Services.AddScoped<IDistributionService, DistributionService>();
+
+// Carrier paperwork from Piyovi. Not validated on start beyond its shape: a server with
+// no Piyovi key yet starts normally and the packet screen simply offers no pull. Live
+// and UAT keys are not interchangeable - BaseUrl must name the key's environment.
+builder.Services.AddPiyovi(builder.Configuration);
+builder.Services.AddScoped<IPiyoviRetrievalService, PiyoviRetrievalService>();
 
 builder.WebHost.UseWebRoot("wwwroot");
 builder.WebHost.UseStaticWebAssets();
