@@ -24,9 +24,14 @@ public interface IDocumentService
     /// the new row. Other files on the same requirement are untouched. When null the
     /// upload is purely additive — which is the normal case since v1.2.
     /// </param>
+    /// <param name="sourceSystem">
+    /// The system the file was retrieved from, such as Piyovi, or null when a person
+    /// supplied it. A retrieved file is recorded as Generated rather than Uploaded.
+    /// </param>
     Task<UploadResult> UploadAsync(
         int packetId, int documentTypeId, string fileName, Stream content, long declaredSize,
-        string user, int? replacesDocumentId = null, CancellationToken ct = default);
+        string user, int? replacesDocumentId = null, string? sourceSystem = null,
+        CancellationToken ct = default);
 
     /// <summary>Soft-deletes one document, leaving the file on disk.</summary>
     Task RemoveAsync(int documentId, string user, CancellationToken ct = default);
@@ -59,7 +64,8 @@ public sealed class DocumentService(
 
     public async Task<UploadResult> UploadAsync(
         int packetId, int documentTypeId, string fileName, Stream content, long declaredSize,
-        string user, int? replacesDocumentId = null, CancellationToken ct = default)
+        string user, int? replacesDocumentId = null, string? sourceSystem = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(fileName))
         {
@@ -206,7 +212,8 @@ public sealed class DocumentService(
             ContentType = ContentTypeFor(extension),
             FileSizeBytes = stored.SizeBytes,
             ContentHash = stored.ContentHash,
-            Source = DocumentSource.Uploaded,
+            Source = sourceSystem is null ? DocumentSource.Uploaded : DocumentSource.Generated,
+            SourceSystem = sourceSystem,
             UploadedOn = DateTime.UtcNow,
             UploadedBy = user
         };
@@ -238,6 +245,7 @@ public sealed class DocumentService(
                 ? $"{document.OriginalFileName} ({FormatSize(stored.SizeBytes)}) replaced "
                   + replacing.OriginalFileName
                 : $"{document.OriginalFileName} ({FormatSize(stored.SizeBytes)})"
+                  + (sourceSystem is null ? string.Empty : $" from {sourceSystem}")
         }).Document = document;
 
         await context.SaveChangesAsync(ct).ConfigureAwait(false);

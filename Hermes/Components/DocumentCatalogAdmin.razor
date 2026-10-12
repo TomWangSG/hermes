@@ -80,6 +80,12 @@ else
                 {
                     <MudText Typo="Typo.caption" Class="d-block">@entry.AcquisitionMethod</MudText>
                 }
+                @if (!string.IsNullOrWhiteSpace(entry.PiyoviDocumentTypes))
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">
+                        Pulled from Piyovi: @entry.PiyoviDocumentTypes.Replace(",", ", ")
+                    </MudText>
+                }
             </MudTd>
             <MudTd DataLabel="File types">
                 @* Blank means no restriction at all, which is the usual case. *@
@@ -157,6 +163,12 @@ else
         <MudTextField @bind-Value="draftAcquisition" Label="How it is obtained" Variant="Variant.Outlined"
                       Class="mb-3" />
 
+        @* Free text rather than a pick list: Piyovi's vocabulary is its own and grows, and
+           a type it adds later has to be pullable without a Hermes release. *@
+        <MudTextField @bind-Value="draftPiyovi" Label="Pull from Piyovi" Variant="Variant.Outlined"
+                      HelperText="Piyovi document types filed as this one, comma separated - e.g. generic_bol, doc_bol. Blank for none. A type listed on two document types makes the technician choose."
+                      Class="mb-3" />
+
         @* This list is the ONLY file-type restriction Hermes applies, so both ends of it
            have to read as deliberate rather than unfinished: "All file types" at the top
            says plainly what an empty box only implied, and the helper text below names
@@ -200,6 +212,7 @@ else
     private string? draftDescription;
     private string? draftSource;
     private string? draftAcquisition;
+    private string? draftPiyovi;
     private IReadOnlyCollection<string> draftExtensions = [];
     private int draftSortOrder;
 
@@ -272,6 +285,7 @@ else
         draftDescription = entry?.Description;
         draftSource = entry?.TypicalSource;
         draftAcquisition = entry?.AcquisitionMethod;
+        draftPiyovi = entry?.PiyoviDocumentTypes?.Replace(",", ", ");
         draftExtensions = FileTypeSelection.FromStored(entry?.AllowedExtensions, Catalog.OfferedExtensions);
 
         // A new type sorts after everything else rather than colliding at zero, which
@@ -305,6 +319,7 @@ else
                 Description = draftDescription,
                 TypicalSource = draftSource,
                 AcquisitionMethod = draftAcquisition,
+                PiyoviDocumentTypes = draftPiyovi,
                 AllowedExtensions = FileTypeSelection.ToStored(draftExtensions),
                 SortOrder = draftSortOrder
             };

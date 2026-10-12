@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Hermes.EFContexts;
 using Hermes.EFModels;
+using Hermes.Modules.Piyovi;
 using Hermes.Modules.Storage;
 using Microsoft.Extensions.Options;
 
@@ -16,6 +17,7 @@ public sealed record CatalogEntry
     public string? TypicalSource { get; init; }
     public string? AcquisitionMethod { get; init; }
     public string? AllowedExtensions { get; init; }
+    public string? PiyoviDocumentTypes { get; init; }
     public required int SortOrder { get; init; }
     public required bool IsActive { get; init; }
 
@@ -45,6 +47,10 @@ public sealed record CatalogDraft
     public string? TypicalSource { get; init; }
     public string? AcquisitionMethod { get; init; }
     public string? AllowedExtensions { get; init; }
+
+    /// <summary>Piyovi document types filed as this one, comma separated.</summary>
+    public string? PiyoviDocumentTypes { get; init; }
+
     public int SortOrder { get; init; }
 }
 
@@ -123,6 +129,7 @@ public sealed partial class DocumentCatalogService(
                 TypicalSource = t.TypicalSource,
                 AcquisitionMethod = t.AcquisitionMethod,
                 AllowedExtensions = t.AllowedExtensions,
+                PiyoviDocumentTypes = t.PiyoviDocumentTypes,
                 SortOrder = t.SortOrder,
                 IsActive = t.IsActive,
                 ModifiedOn = t.ModifiedOn,
@@ -144,7 +151,7 @@ public sealed partial class DocumentCatalogService(
 
         await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        if (Validate(draft, out string? problem, out string code, out string? extensions) is false)
+        if (Validate(draft, out string? problem, out string code, out string? extensions, out string? piyoviTypes) is false)
         {
             return CatalogResult.Rejected(problem!);
         }
@@ -170,6 +177,7 @@ public sealed partial class DocumentCatalogService(
             TypicalSource = Blank(draft.TypicalSource),
             AcquisitionMethod = Blank(draft.AcquisitionMethod),
             AllowedExtensions = extensions,
+            PiyoviDocumentTypes = piyoviTypes,
             SortOrder = draft.SortOrder,
             IsActive = true,
             CreatedOn = DateTime.UtcNow,
@@ -199,7 +207,7 @@ public sealed partial class DocumentCatalogService(
             return CatalogResult.Rejected("That document type no longer exists.");
         }
 
-        if (Validate(draft, out string? problem, out string code, out string? extensions) is false)
+        if (Validate(draft, out string? problem, out string code, out string? extensions, out string? piyoviTypes) is false)
         {
             return CatalogResult.Rejected(problem!);
         }
@@ -235,6 +243,7 @@ public sealed partial class DocumentCatalogService(
         type.TypicalSource = Blank(draft.TypicalSource);
         type.AcquisitionMethod = Blank(draft.AcquisitionMethod);
         type.AllowedExtensions = extensions;
+        type.PiyoviDocumentTypes = piyoviTypes;
         type.SortOrder = draft.SortOrder;
         type.ModifiedOn = DateTime.UtcNow;
         type.ModifiedBy = user;
@@ -298,10 +307,12 @@ public sealed partial class DocumentCatalogService(
     /// matching how the rest of the administration screens report a refusal.
     /// </summary>
     private bool Validate(
-        CatalogDraft draft, out string? problem, out string code, out string? extensions)
+        CatalogDraft draft, out string? problem, out string code, out string? extensions,
+        out string? piyoviTypes)
     {
         code = (draft.Code ?? string.Empty).Trim().ToUpperInvariant();
         extensions = null;
+        piyoviTypes = null;
 
         if (code.Length == 0)
         {
@@ -376,9 +387,42 @@ public sealed partial class DocumentCatalogService(
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(draft.PiyoviDocumentTypes))
+        {
+            // Piyovi's own vocabulary - carrier_label_46, generic_bol - which it sends in
+            // lower case. Normalised the same way so a match never depends on how an
+            // administrator happened to type it.
+            List<string> parsed = PiyoviTypeList.Parse(draft.PiyoviDocumentTypes).ToList();
+
+            string[] malformed = parsed
+                .Where(t => !PiyoviTypeShape().IsMatch(t))
+                .ToArray();
+
+            if (malformed.Length > 0)
+            {
+                problem = $"{string.Join(", ", malformed)} {(malformed.Length == 1 ? "is not a" : "are not")} "
+                        + "Piyovi document type" + (malformed.Length == 1 ? "" : "s") + ". "
+                        + "Piyovi names them in letters, digits and underscores, like generic_bol.";
+                return false;
+            }
+
+            piyoviTypes = string.Join(",", parsed);
+
+            if (piyoviTypes.Length > 200)
+            {
+                problem = "That is too many Piyovi document types for one document type. "
+                        + "Keep the list under 200 characters.";
+                return false;
+            }
+        }
+
         problem = null;
         return true;
     }
+
+    /// <summary>Letters, digits and underscores - carrier_label_46, doc_air_dg.</summary>
+    [GeneratedRegex(@"^[a-z0-9_]{1,50}$")]
+    private static partial Regex PiyoviTypeShape();
 
     /// <summary>A dot and then letters or digits - .pdf, .7z, .docx.</summary>
     [GeneratedRegex(@"^\.[a-z0-9]{1,10}$", RegexOptions.IgnoreCase)]

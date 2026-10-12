@@ -24,5 +24,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Hermes\Hermes.csproj" />
     <ProjectReference Include="..\Hermes.Sync\Hermes.Sync.csproj" />
+    <ProjectReference Include="..\Indium.Piyovi\Indium.Piyovi.csproj" />
   </ItemGroup>
 </Project>

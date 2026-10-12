@@ -31,4 +31,7 @@
     <PackageReference Include="System.DirectoryServices" Version="10.0.3" />
     <PackageReference Include="System.DirectoryServices.AccountManagement" Version="10.0.3" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Indium.Piyovi\Indium.Piyovi.csproj" />
+  </ItemGroup>
 </Project>

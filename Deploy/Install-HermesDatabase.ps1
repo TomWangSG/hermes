@@ -33,6 +33,12 @@
         -ScriptPath '.\Hermes\SQL\v1.0\Hermes - App Database.sql'
 
 .EXAMPLE
+    .\Install-HermesDatabase.ps1 -ServerInstance 'app-db-test.ica.com' `
+        -ScriptPath '.\Hermes\SQL\v1.5\Hermes - Piyovi Document Mapping.sql'
+
+    Later versions run after v1.0, in version order.
+
+.EXAMPLE
     .\Install-HermesDatabase.ps1 -ServerInstance 'sl10-pilot-db.ica.com' `
         -ScriptPath '.\Hermes\SQL\v1.0\Hermes - IND_App Permissions.sql'
 #>

@@ -93,6 +93,42 @@ public sealed class DocumentCatalogServiceTests
     }
 
     [TestMethod]
+    public async Task Create_NormalisesThePiyoviTypeList()
+    {
+        CatalogResult result = await Service().CreateAsync(
+            Draft("BOL", "Bill of Lading") with { PiyoviDocumentTypes = " Generic_BOL , doc_bol,generic_bol" },
+            "admin");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual("generic_bol,doc_bol", (await Service().LoadAsync()).Single().PiyoviDocumentTypes,
+            "Piyovi sends its types in lower case, so the stored list is compared as such.");
+    }
+
+    [TestMethod]
+    public async Task Create_RefusesSomethingThatIsNotAPiyoviType()
+    {
+        CatalogResult result = await Service().CreateAsync(
+            Draft("BOL", "Bill of Lading") with { PiyoviDocumentTypes = "generic bol" }, "admin");
+
+        Assert.IsFalse(result.Ok);
+        StringAssert.Contains(result.Error, "generic_bol");
+    }
+
+    [TestMethod]
+    public async Task Update_ClearsThePiyoviMapping()
+    {
+        // How packing slips stop coming from Piyovi once Syteline produces them.
+        await Service().CreateAsync(
+            Draft("PACKSLIP", "Packing Slip") with { PiyoviDocumentTypes = "generic_ps" }, "admin");
+        int id = (await Service().LoadAsync()).Single().Id;
+
+        CatalogResult result = await Service().UpdateAsync(id, Draft("PACKSLIP", "Packing Slip"), "admin");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.IsNull((await Service().LoadAsync()).Single().PiyoviDocumentTypes);
+    }
+
+    [TestMethod]
     public async Task Create_RefusesSomethingThatIsNotAFileTypeAtAll()
     {
         // "." and ".." survive normalisation and store happily, and no upload can ever
