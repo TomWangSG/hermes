@@ -163,13 +163,18 @@ public sealed class DistributionService(
     /// </summary>
     /// <remarks>
     /// The redirect exists so a developer or tester can exercise the whole path without
-    /// mailing a customer. It is deliberately impossible outside Local and Development,
-    /// and that check lives HERE rather than in the Admin screen that sets the address:
-    /// a guard on the input can be bypassed by a row written any other way, whereas this
-    /// one is on the path every message takes.
+    /// mailing a customer. It is deliberately impossible outside Local, Development and
+    /// Testing - see <see cref="EmailRedirectPolicy"/> - and that check lives HERE rather
+    /// than in the Admin screen that sets the address: a guard on the input can be
+    /// bypassed by a row written any other way, whereas this one is on the path every
+    /// message takes.
     /// </remarks>
-    private bool RedirectAllowed =>
-        environment.IsDevelopment() || environment.IsEnvironment("Local");
+    private bool RedirectAllowed => EmailRedirectPolicy.IsAllowed(environment);
+
+    /// <summary>
+    /// Whether this environment must not mail anyone but the test address.
+    /// </summary>
+    private bool RedirectRequired => EmailRedirectPolicy.IsRequired(environment);
 
     /// <summary>
     /// The address every message is diverted to, or null to mail the real recipients.
@@ -234,6 +239,14 @@ public sealed class DistributionService(
         if (packet is null)
         {
             return Blocked("That shipment packet no longer exists.");
+        }
+
+        // First, so a tester on Testing is told the one thing they can fix from the
+        // Admin screen before anything about the packet. Mailing the real contacts is not
+        // a fallback this environment is allowed.
+        if (RedirectRequired && await ResolveRedirectAsync(ct).ConfigureAwait(false) is null)
+        {
+            return Blocked(EmailRedirectPolicy.MissingMessage(environment));
         }
 
         Checklist checklist = await checklists.BuildAsync(packet, ct).ConfigureAwait(false);
@@ -666,6 +679,14 @@ public sealed class DistributionService(
         }
 
         string? redirect = await ResolveRedirectAsync(ct).ConfigureAwait(false);
+
+        // PlanAsync already refused this, but the address is re-read per message and an
+        // administrator can clear it mid-send. Throwing fails this message with the
+        // reason recorded, which is the right outcome; mailing the real contacts is not.
+        if (redirect is null && RedirectRequired)
+        {
+            throw new InvalidOperationException(EmailRedirectPolicy.MissingMessage(environment));
+        }
 
         static IReadOnlyList<EmailAddress> Map(IReadOnlyList<ChecklistRecipient> from) =>
             from.Select(r => new EmailAddress(r.ContactName, r.Email)).ToList();

@@ -12,8 +12,9 @@
 @*
     Where test mail goes.
 
-    Only meaningful in Local and Development: DistributionService refuses to redirect
-    anywhere else, so on a deployed environment this screen says so rather than offering a
+    Only meaningful in Local, Development and Testing: DistributionService refuses to
+    redirect anywhere else - see EmailRedirectPolicy - so on Staging and Production this
+    screen says so rather than offering a
     control that would do nothing. The guard that matters is the one in the service - this
     one only decides what to render.
 *@
@@ -24,8 +25,8 @@
 {
     <MudAlert Severity="Severity.Normal" Dense="true" Class="mt-3">
         <b>@Environment.EnvironmentName</b> sends to the real recipients configured for each
-        customer. Redirection is only available in Local and Development, so there is
-        nothing to set here.
+        customer. Redirection is only available in Local, Development and Testing, so there
+        is nothing to set here.
     </MudAlert>
 }
 else
@@ -39,7 +40,7 @@ else
         <MudItem xs="12" md="6">
             <MudTextField @bind-Value="address"
                           Label="Send all test email to"
-                          Placeholder="@(configured ?? "nobody - redirection off")"
+                          Placeholder="@(configured ?? (RedirectRequired ? "nobody - sends refused" : "nobody - redirection off"))"
                           Variant="Variant.Outlined"
                           Immediate="true"
                           Error="@(!string.IsNullOrWhiteSpace(address) && !LooksLikeEmail(address))"
@@ -73,6 +74,14 @@ else
             Mail currently goes to <b>@current</b>. No customer receives anything.
         </MudAlert>
     }
+    else if (RedirectRequired)
+    {
+        @* Testing refuses to send rather than fall back to the real contacts. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-4">
+            Nothing is set, so <b>@Environment.EnvironmentName</b> will refuse every send until
+            an address is entered here. It never mails the real customer contacts.
+        </MudAlert>
+    }
     else
     {
         @* Worth stating plainly: nothing set anywhere means real contacts get mailed,
@@ -91,8 +100,9 @@ else
     private string? effective;
     private bool saving;
 
-    private bool RedirectPossible =>
-        Environment.IsDevelopment() || Environment.IsEnvironment("Local");
+    private bool RedirectPossible => EmailRedirectPolicy.IsAllowed(Environment);
+
+    private bool RedirectRequired => EmailRedirectPolicy.IsRequired(Environment);
 
     private bool CanSave =>
         string.IsNullOrWhiteSpace(address) || LooksLikeEmail(address);
