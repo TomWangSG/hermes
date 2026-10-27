@@ -8,8 +8,10 @@ namespace Hermes.FrontendTestHost;
 
 /// <summary>
 /// What the Playwright suite runs against: a handful of shipments opened, documented and sent over the last few
-/// days, so every figure on Admin &gt; Metrics has something to count. Mirrored by
-/// front-end-tests/playwright/fixtures.mjs; keep the two in sync.
+/// days, so every figure on Admin &gt; Metrics has something to count.
+/// COUNTERPART: front-end-tests/playwright/fixtures.mjs holds the figures this seed should produce. Change one,
+/// change the other. If they drift, admin/metrics.spec.mjs ("shows the shipment figures") fails; it doesn't pass
+/// quietly.
 /// </summary>
 /// <remarks>
 /// Dated relative to today rather than fixed, so it always falls inside the Metrics tab's default "Last 30 days".

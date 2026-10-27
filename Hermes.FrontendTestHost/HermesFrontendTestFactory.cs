@@ -43,6 +43,7 @@ public class HermesFrontendTestFactory : WebApplicationFactory<Program>
         // never calls UseSqlServer. The in-memory providers below are then the only providers configured.
         builder.UseEnvironment(EnvironmentName);
         builder.UseSetting("Syteline:BaseUrl", "http://localhost/frontend-test-syteline/");
+        // Dummy credentials, not secrets: Program.cs refuses to start without them, and no test calls Syteline.
         builder.UseSetting("Syteline:Username", "frontend-test");
         builder.UseSetting("Syteline:Password", "frontend-test");
         builder.UseSetting("DocumentStore:Root", Data.DocumentRoot);

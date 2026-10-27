@@ -1,4 +1,5 @@
-// Mirrors Hermes.FrontendTestHost/FrontendTestData.cs. Keep the two in sync.
+// COUNTERPART: Hermes.FrontendTestHost/FrontendTestData.cs seeds the data these figures come from. Change one, change
+// the other. If they drift, admin/metrics.spec.mjs ("shows the shipment figures") fails; it doesn't pass quietly.
 // Every shipment row is dated within the last week, so all of it falls in the Metrics tab's default range.
 export const fixtures = {
   shipmentsOpened: 4,
