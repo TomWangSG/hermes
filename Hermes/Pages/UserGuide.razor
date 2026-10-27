@@ -1,0 +1,373 @@
+@page "/guide"
+@attribute [Authorize(Policy = "User")]
+
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<PageTitle>User Guide — Hermes</PageTitle>
+
+@*
+    The in-app user guide, modelled on Garments' (GarmentsMonoRepo, predeployment). Written
+    for the people who ship, set up customers and monitor Hermes - not developers: what each
+    screen is for and what happens after each button. Keep it in step with the app; the
+    rules here are the code's: SytelineShipmentReader (what a search matches),
+    PacketStatusService (the colours), DocumentService and DocumentStore options (upload
+    limits), RequirementWaiverService (not required), PiyoviRetrievalService,
+    DistributionService and Distribution options (sending), appsettings
+    AuthorizationPolicyGroups (who may do what).
+
+    Section links are "guide#id" rather than "#id": the base href is /Hermes/ when deployed,
+    so a bare fragment would resolve to Find a Shipment.
+*@
+
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-6">
+
+    <MudText Typo="Typo.h5">User Guide</MudText>
+    <MudText Typo="Typo.body1" Class="mb-6 mud-text-secondary">
+        How to find a shipment, attach its documents and send them to the customer, and how
+        customers are set up. <MudLink Href="./">Find a shipment</MudLink>
+    </MudText>
+
+    <div class="guide">
+        <nav aria-label="Guide contents" class="toc">
+            <MudText Typo="Typo.overline" Class="mud-text-secondary">Contents</MudText>
+            <ul>
+                @foreach (Section s in sections)
+                {
+                    <li><a href="guide#@s.Id">@s.Title</a></li>
+                }
+            </ul>
+        </nav>
+
+        @* One continuous article, like a wiki page: sections are headings on one surface. *@
+        <MudPaper Class="article pa-6" Elevation="1">
+            @foreach (Section s in sections)
+            {
+                <section id="@s.Id" aria-labelledby="@($"{s.Id}-title")">
+                    <div class="section-header">
+                        <h2 id="@($"{s.Id}-title")"><a href="guide#@s.Id">@s.Title</a></h2>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Class="copy-link"
+                                   StartIcon="@Icons.Material.Filled.Link"
+                                   aria-label="@($"Copy link to \"{s.Title}\"")"
+                                   OnClick="@(() => CopyLink(s))">
+                            Copy link
+                        </MudButton>
+                    </div>
+                    <div class="body">@s.Body</div>
+                </section>
+            }
+        </MudPaper>
+    </div>
+
+</MudContainer>
+
+@code {
+    private sealed record Section(string Id, string Title, RenderFragment Body);
+
+    private IReadOnlyList<Section> sections = [];
+
+    protected override void OnInitialized()
+    {
+        sections =
+        [
+            new("overview", "What Hermes is for", OverviewSection),
+            new("access", "Who can see and do what", AccessSection),
+            new("finding", "Finding a shipment", FindingSection),
+            new("shipment", "The shipment screen", ShipmentSection),
+            new("colours", "What the colours mean", ColoursSection),
+            new("attaching", "Attaching documents", AttachingSection),
+            new("piyovi", "Getting documents from Piyovi", PiyoviSection),
+            new("not-required", "When a document isn't needed", NotRequiredSection),
+            new("sending", "Sending to the customer", SendingSection),
+            new("history", "Transaction history", HistorySection),
+            new("dashboard", "The dashboard", DashboardSection),
+            new("transactions", "Searching transactions", TransactionsSection),
+            new("customers", "Setting up a customer (Customer Service)", CustomersSection),
+            new("admin", "Administration (admins)", AdminSection),
+            new("help", "Getting help", HelpSection),
+        ];
+    }
+
+    private async Task CopyLink(Section s)
+    {
+        string url = $"{Navigation.BaseUri}guide#{s.Id}";
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", url);
+            Snackbar.Add($"Link to \"{s.Title}\" copied.", Severity.Success);
+        }
+        catch (JSException)
+        {
+            Snackbar.Add($"Could not copy the link: {url}", Severity.Warning);
+        }
+    }
+
+    // A button, label or tab as it appears in Hermes.
+    private static RenderFragment Ui(string text) => @<strong class="ui">@text</strong>;
+
+    private RenderFragment OverviewSection => @<div>
+        <p>
+            Hermes collects the paperwork a customer needs for a shipment - packing slips, labels,
+            certificates, invoices, bills of lading - checks that everything required is there, and
+            emails it to the right people at the customer. Each shipment gets one <em>packet</em>:
+            one customer order, shipped from one site on one date.
+        </p>
+        <p>The screens, along the top of every page, are:</p>
+        <ul>
+            <li>@Ui("Find a Shipment"): look a shipment up by tracking number or order number and open its packet.</li>
+            <li>@Ui("Dashboard"): which packets are complete, which are stuck, and which are complete but not sent.</li>
+            <li>@Ui("Transactions"): search every packet already opened in Hermes.</li>
+            <li>@Ui("Admin"): which documents each customer needs and who receives them, plus settings for administrators.</li>
+            <li>@Ui("User Guide"): this page.</li>
+        </ul>
+        <p>Shipment details come live from Syteline. Hermes keeps its own record of the documents, sends and history.</p>
+    </div>;
+
+    private RenderFragment AccessSection => @<div>
+        <p>
+            Access comes from your Active Directory groups. There is no sign-in screen: Hermes knows who
+            you are from your Windows login.
+        </p>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Group</th><th>Can</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>@Ui("Hermes Shipping")</td>
+                        <td>Open shipments, attach, replace and remove documents, pull them from Piyovi, mark a document not required, and send the packet.</td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Hermes Customer Service")</td>
+                        <td>Look at every shipment, and set up which documents each customer needs and who receives them (@Ui("Admin") &gt; @Ui("Customer Requirements")).</td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Hermes Global Logistics"), @Ui("Hermes Leadership")</td>
+                        <td>Look at every shipment, the dashboard and transactions. Nothing can be changed.</td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Hermes Admin")</td>
+                        <td>Everything above, plus @Ui("Bulk Import"), @Ui("Document Catalogue"), @Ui("Test Email") and @Ui("Metrics") on the Admin page.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="my-3">
+            If you can see a packet but there are no upload or send buttons, you're not in Hermes Shipping.
+            The packet says so: "Attaching, replacing and sending documents is done by Shipping."
+        </MudAlert>
+    </div>;
+
+    private RenderFragment FindingSection => @<div>
+        <p>Open @Ui("Find a Shipment"), type into @Ui("Tracking number or order number"), and press Enter or select @Ui("Open shipment").</p>
+        <ul>
+            <li>Hermes tries the <strong>tracking number</strong> first, then the <strong>customer order number</strong>. Upper and lower case don't matter.</li>
+            <li>Use the order number when the shipment has no tracking number recorded. Placeholders such as "COL" or "N/A" are never matched as tracking numbers.</li>
+            <li>One match opens straight away. The first time anyone opens a shipment, Hermes creates its packet.</li>
+        </ul>
+        <p>
+            When several shipments match, Hermes lists them under "N shipments matched — choose one", with
+            ship date, site, customer order, customer, ship-to, customer PO and packages. Select the right
+            row; @Ui("Back to matches") returns to the list. This happens when:
+        </p>
+        <ul>
+            <li>one tracking number covers several orders (a consolidated shipment), or</li>
+            <li>an order shipped more than once (partial shipments). Each ship date is its own packet.</li>
+        </ul>
+        <p>Packets already opened can also be reached from the @Ui("Dashboard") and @Ui("Transactions"), which work even when Syteline can't be reached.</p>
+    </div>;
+
+    private RenderFragment ShipmentSection => @<div>
+        <p>The heading shows the site, order and ship date, with chips for the packet number, its document status and whether it has been sent.</p>
+        <p>Below that are the customer order number, customer PO, customer, ship-to name and address, order status and the shipment's tracking numbers. Then three sections:</p>
+        <ol>
+            <li><strong>Required documents</strong>: the checklist of what this customer needs (see the next sections).</li>
+            <li>@Ui("Send to customer"): who gets which documents, and the send button.</li>
+            <li>@Ui("Transaction history"): everything that has happened to the packet.</li>
+        </ol>
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-3">
+            "This shipment did not resolve to a customer order" means Hermes can't tell which documents are
+            needed. Check the order in Syteline.
+        </MudAlert>
+    </div>;
+
+    private RenderFragment ColoursSection => @<div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Status</th><th>Means</th><th>Who acts</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td><MudChip T="string" Size="Size.Small" Color="Color.Success">Documents complete</MudChip></td>
+                        <td>Every required document is attached or marked not required. The packet can be sent.</td>
+                        <td>Shipping sends it.</td>
+                    </tr>
+                    <tr>
+                        <td><MudChip T="string" Size="Size.Small" Color="Color.Warning">Collecting documents</MudChip></td>
+                        <td>Documents are still to be attached, and nothing is wrong.</td>
+                        <td>Shipping attaches them.</td>
+                    </tr>
+                    <tr>
+                        <td><MudChip T="string" Size="Size.Small" Color="Color.Error">Blocked</MudChip></td>
+                        <td>The customer has no document requirements set up, none of them is required, or a required document has nobody to send it to.</td>
+                        <td>Customer Service fixes the customer's setup. Uploading won't clear it.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <p>
+            The dashboard and transaction lists shorten these to "Complete", "Collecting" and "Blocked".
+            Separately, a packet is @Ui("Not sent"), @Ui("Sent"), @Ui("Partly sent") (some emails went,
+            some failed) or @Ui("Send failed"). Once a packet is sent its document status no longer changes.
+        </p>
+    </div>;
+
+    private RenderFragment AttachingSection => @<div>
+        <p>
+            Each row of the checklist is a document the customer needs. Optional ones say "optional"; only
+            required ones hold the packet up. The caption "Configured for …" says which of the customer's
+            setups applies.
+        </p>
+        <ul>
+            <li>Drag files onto a row, or select @Ui("Upload") to browse. Once a file is there, @Ui("Add another") adds more: a document can hold several files, such as a multi-page certificate or one invoice per pallet.</li>
+            <li>Up to 25 MB per file and 20 files at a time. Any file type, unless the row says otherwise.</li>
+            <li>The same file can't be attached twice to the same document.</li>
+            <li>Use the file's icons to preview, download, replace or remove it. Replacing or removing keeps the old file in the history.</li>
+            <li>@Ui("Goes to") shows who will receive the document. A red "no recipient" means Customer Service needs to add someone.</li>
+        </ul>
+    </div>;
+
+    private RenderFragment PiyoviSection => @<div>
+        <p>Where Piyovi is connected, Shipping sees @Ui("Get from Piyovi") above the checklist. It saves downloading paperwork from Piyovi and uploading it again.</p>
+        <ol>
+            <li>Select @Ui("Get from Piyovi"). Hermes searches Piyovi for the order.</li>
+            <li>The @Ui("From Piyovi") panel lists the documents this customer needs, already ticked.</li>
+            <li>Where a document could be filed two ways (a commercial invoice or a carrier invoice, a bill of lading or a carrier bill of lading), choose under @Ui("File as").</li>
+            <li>Select @Ui("Add N").</li>
+        </ol>
+        <ul>
+            <li>"Already attached" documents can't be added twice.</li>
+            <li>"Different ship date" marks a document from another shipment of the same order. It isn't ticked; add it only if it belongs to this one.</li>
+            <li>Shipping labels in label-printer format are converted to PDF.</li>
+        </ul>
+    </div>;
+
+    private RenderFragment NotRequiredSection => @<div>
+        <p>
+            Sometimes a required document doesn't apply to one shipment. Rather than leave the packet stuck,
+            Shipping can select the "Mark not required for this shipment" icon on a row with no file.
+        </p>
+        <ol>
+            <li>Choose a @Ui("Reason"): Not applicable to this shipment, Supplied to the customer directly, Customer confirmed not required, Waived by agreement, or Other.</li>
+            <li>Add a @Ui("Note") if it helps: a reference, a person, an agreement.</li>
+            <li>Select @Ui("Mark not required").</li>
+        </ol>
+        <p>It counts as supplied, and is recorded with your name and the reason. "Require this document again" undoes it.</p>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="my-3">This affects this shipment only. To change what a customer needs from now on, ask Customer Service.</MudAlert>
+    </div>;
+
+    private RenderFragment SendingSection => @<div>
+        <p>
+            When the packet is complete, @Ui("Send to customer") shows each email that will go out:
+            who it goes to, which documents and how large. Recipients are set per document, so one packet
+            often becomes several emails, and each person receives only the documents set up for them.
+        </p>
+        <ol>
+            <li>Select @Ui("Send N message(s)").</li>
+            <li>Check the To, CC and BCC addresses and files in @Ui("Send this packet?").</li>
+            <li>Select @Ui("Send").</li>
+        </ol>
+        <ul>
+            <li>An email over 15 MB of attachments gets a warning; over 30 MB it can't be sent. Split the shipment or reduce the file sizes.</li>
+            <li>Every email needs at least one To recipient.</li>
+            <li>If a send fails or only partly goes, send again. A packet can be sent up to three times; each send goes to everyone again.</li>
+            <li>The send history records each email and its result. "Sent" means the email service accepted it; delivery isn't confirmed.</li>
+        </ul>
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="my-3">
+            Outside production, mail is redirected to a test address and a banner says so. No customer
+            receives anything, though the history still shows who would have.
+        </MudAlert>
+    </div>;
+
+    private RenderFragment HistorySection => @<div>
+        <p>
+            @Ui("Transaction history"), at the bottom of the shipment screen, lists every event newest first:
+            when the packet was created, documents uploaded, replaced, removed or rejected, status changes,
+            documents marked not required, and every send. Each shows who did it and when.
+        </p>
+        <p>Times are local. History is never edited or removed, so it answers "why is this shipment still open?".</p>
+    </div>;
+
+    private RenderFragment DashboardSection => @<div>
+        <p>The dashboard counts packets by document status and by whether they have been sent.</p>
+        <ul>
+            <li>Filter by @Ui("Site"), @Ui("Customer"), @Ui("Tracking number") and ship date. Ship dates default to the last 12 months; @Ui("Clear") removes them.</li>
+            <li>Select a tile, such as @Ui("Ready to send") (complete but not sent) or @Ui("Blocked"), to narrow the list below to it. Select it again to undo.</li>
+            <li>Select a row to open the shipment.</li>
+        </ul>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="my-3">The list shows the 200 most recent packets. Narrow the filters to see older ones.</MudAlert>
+    </div>;
+
+    private RenderFragment TransactionsSection => @<div>
+        <p>@Ui("Transactions") searches every packet already opened in Hermes. Leave a field blank to ignore it.</p>
+        <ul>
+            <li>Search by Hermes number, tracking number, order number, site, customer, ship-to, ship date, document status or send status.</li>
+            <li>@Ui("Holds document") finds packets that already have a given document.</li>
+            <li>@Ui("Complete but not sent") and @Ui("Blocked") are one-click searches for the usual follow-ups.</li>
+        </ul>
+        <p>A shipment nobody has opened yet won't be here. Find it on @Ui("Find a Shipment") first.</p>
+    </div>;
+
+    private RenderFragment CustomersSection => @<div>
+        <p>@Ui("Admin") &gt; @Ui("Customer Requirements") decides which documents a customer needs and who receives each one.</p>
+        <ol>
+            <li>Enter the @Ui("Customer number"), and optionally a @Ui("Ship-to") and @Ui("Site"). Blank means all ship-tos or all sites.</li>
+            <li>Select @Ui("Load configuration").</li>
+            <li>Tick @Ui("Include") for each document the customer needs, and set it @Ui("Required") or @Ui("Optional").</li>
+            <li>Use @Ui("Add recipient") to add who receives each document, as To, CC or BCC.</li>
+            <li>Under @Ui("Receives every document"), add anyone who should get the whole packet.</li>
+        </ol>
+        <ul>
+            <li>A specific setup (one ship-to, one site) replaces a broader one rather than adding to it.</li>
+            <li>A customer must keep at least one required document, or its shipments could never be sent.</li>
+            <li>Nothing is deleted. Removing a document or recipient deactivates it, so past packets stay readable.</li>
+        </ul>
+    </div>;
+
+    private RenderFragment AdminSection => @<div>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Tab</th><th>For</th></tr></thead>
+                <tbody>
+                    <tr>
+                        <td>@Ui("Bulk Import")</td>
+                        <td>
+                            Loading many customers at once from a CSV. Start from @Ui("Download template").
+                            Uploading shows what would change; nothing is written until you apply it, and a file
+                            with any error is not applied at all. Importing only adds or updates.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Document Catalogue")</td>
+                        <td>The document types Hermes knows about: code, name, accepted file types, order on the checklist, and which Piyovi documents file as each. A type still required by a customer can't be retired.</td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Test Email")</td>
+                        <td>The address all mail goes to outside production. Testing refuses to send until one is set.</td>
+                    </tr>
+                    <tr>
+                        <td>@Ui("Metrics")</td>
+                        <td>How much Hermes is used and what is moving through it, compared with the period before. @Ui("Copy summary") gives text ready for an update; @Ui("Export to CSV") gives the figures.</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>;
+
+    private RenderFragment HelpSection => @<div>
+        <ul>
+            <li>"You do not have access to this screen" means you're not in the group the screen needs. Contact the service desk.</li>
+            <li>"The error has been logged" means something went wrong on the server and IT can see the details. Try again; if it keeps happening, report it with the shipment number and time.</li>
+            <li>@Ui("Copy link") beside any heading here copies a link straight to that section.</li>
+        </ul>
+    </div>;
+}

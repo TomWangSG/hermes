@@ -33,6 +33,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
     public DbSet<PacketRequirementWaiver> PacketRequirementWaivers => Set<PacketRequirementWaiver>();
     public DbSet<ShipCarrier> ShipCarriers => Set<ShipCarrier>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+    public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -252,6 +253,18 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
                   .WithMany()
                   .HasForeignKey(e => e.EmailSendId)
                   .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        // Created by SQL\v1.6\Hermes - Usage Tracking.sql. No foreign keys: a visit is not
+        // about any one shipment, and the table must keep working if one is ever removed.
+        modelBuilder.Entity<UsageEvent>(entity =>
+        {
+            entity.ToTable("UsageEvent");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.UserName).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.EventType).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.Name).HasMaxLength(200).IsRequired();
+            entity.HasIndex(e => e.OccurredOn);
         });
 
         modelBuilder.Entity<ShipCarrier>(entity =>

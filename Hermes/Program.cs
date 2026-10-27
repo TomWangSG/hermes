@@ -7,6 +7,7 @@ using Hermes.Modules.Piyovi;
 using Hermes.Modules.Services;
 using Hermes.Modules.Storage;
 using Hermes.Modules.Syteline;
+using Hermes.Modules.Usage;
 using Indium.Common.EFContexts;
 using Indium.Common.Modules.Auth;
 using Indium.Piyovi;
@@ -263,6 +264,11 @@ builder.Services.AddScoped<IDistributionService, DistributionService>();
 // and UAT keys are not interchangeable - BaseUrl must name the key's environment.
 builder.Services.AddPiyovi(builder.Configuration);
 builder.Services.AddScoped<IPiyoviRetrievalService, PiyoviRetrievalService>();
+
+// Admin > Metrics. The tracker is scoped so each circuit - one open tab - is one visit;
+// it records page views from MainLayout and never throws into the page.
+builder.Services.AddScoped<IUsageTracker, UsageTracker>();
+builder.Services.AddScoped<IMetricsService, MetricsService>();
 
 builder.WebHost.UseWebRoot("wwwroot");
 builder.WebHost.UseStaticWebAssets();

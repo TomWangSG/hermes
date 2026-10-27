@@ -1,0 +1,4 @@
+# Playwright output and the test host build (see playwright.config.mjs)
+test-results/
+playwright-report/
+.build/

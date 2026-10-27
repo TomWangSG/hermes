@@ -573,3 +573,37 @@ public static class AppSettingKey
     /// </remarks>
     public const string EmailRedirectAllTo = "Email:RedirectAllTo";
 }
+
+/// <summary>
+/// One page shown, or one use of a feature that leaves no other trace. Feeds the visit
+/// figures on Admin &gt; Metrics.
+/// </summary>
+/// <remarks>
+/// Shipment figures on that tab come from the shipment tables, so sending a packet or
+/// uploading a document needs no event here - recording it twice would invite the two
+/// counts to disagree.
+/// </remarks>
+public class UsageEvent
+{
+    public long Id { get; set; }
+    public DateTime OccurredOn { get; set; }
+
+    /// <summary>The Windows account, e.g. HQ_Security\jsmith.</summary>
+    public string UserName { get; set; } = default!;
+
+    /// <summary>The visit: one Blazor circuit, from opening Hermes in a tab to closing it.</summary>
+    public Guid VisitId { get; set; }
+
+    /// <summary>One of <see cref="UsageEventType"/>.</summary>
+    public string EventType { get; set; } = default!;
+
+    /// <summary>A page path with ids folded out (/shipment/{id}), or a feature name.</summary>
+    public string Name { get; set; } = default!;
+}
+
+/// <summary>The values <c>CK_UsageEvent_EventType</c> permits.</summary>
+public static class UsageEventType
+{
+    public const string PageView = "PageView";
+    public const string Feature = "Feature";
+}

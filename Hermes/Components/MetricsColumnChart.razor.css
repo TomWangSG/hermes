@@ -1,0 +1,92 @@
+/* Single series in the theme's primary; grid and axes recede. */
+.chart { position: relative; }
+
+.plot {
+    position: relative;
+    height: 168px;
+    margin-left: 36px;
+}
+
+.gridline {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px solid var(--mud-palette-lines-default);
+}
+
+.tick {
+    position: absolute;
+    right: calc(100% + 6px);
+    transform: translateY(-50%);
+    font-size: 0.7rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.columns {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: flex-end;
+}
+
+/* The whole band is the hover target, taller than the mark. */
+.band {
+    position: relative;
+    flex: 1 1 0;
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+}
+
+.column {
+    width: min(24px, calc(100% - 2px));
+    min-width: 1px;
+    background: var(--mud-palette-primary);
+    border-radius: 4px 4px 0 0;
+}
+
+.band:hover .column { opacity: 0.8; }
+
+.tip {
+    display: none;
+    position: absolute;
+    left: 50%;
+    transform: translate(10px, 50%);
+    z-index: 2;
+    min-width: 120px;
+    padding: 6px 10px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 4px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+    pointer-events: none;
+}
+
+.tip.flip { transform: translate(calc(-100% - 10px), 50%); }
+
+.band:hover .tip { display: block; }
+
+.labels {
+    display: flex;
+    margin-left: 36px;
+    margin-top: 4px;
+}
+
+.labels span {
+    flex: 1 1 0;
+    font-size: 0.7rem;
+    color: var(--mud-palette-text-secondary);
+    white-space: nowrap;
+    overflow: visible;
+}
+
+.table-wrap { max-height: 220px; overflow-y: auto; }
+
+.values { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.values th { text-align: left; font-weight: 500; color: var(--mud-palette-text-secondary); }
+.values th, .values td { padding: 4px 6px; border-bottom: 1px solid var(--mud-palette-lines-default); }
+.values .num { text-align: right; font-variant-numeric: tabular-nums; }

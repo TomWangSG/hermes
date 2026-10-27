@@ -52,6 +52,13 @@
             <MudTabPanel Text="Test Email" Icon="@Icons.Material.Filled.Science">
                 <TestEmailAdmin />
             </MudTabPanel>
+
+            @* Reporting rather than configuration, so it comes last. Admin only, as in
+               Garments: it reports how colleagues use Hermes, which is for the people who
+               run it rather than everyone who works in it. *@
+            <MudTabPanel Text="Metrics" Icon="@Icons.Material.Filled.Insights">
+                <MetricsAdmin />
+            </MudTabPanel>
         </AuthorizeView>
     </MudTabs>
 
