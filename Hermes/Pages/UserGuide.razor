@@ -127,6 +127,19 @@
         {
             // A browser still holding a functions.js from before guideSectionText existed.
             // Search falls back to titles rather than taking the whole page down.
+            return;
+        }
+        catch (JSDisconnectedException)
+        {
+            // The circuit went while the text was being read; there is no page left to search.
+            return;
+        }
+
+        // Someone who typed before the text arrived got title-only results; redo their search.
+        if (query.Length > 0)
+        {
+            Filter(query);
+            StateHasChanged();
         }
     }
 
