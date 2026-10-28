@@ -7,9 +7,11 @@
 @using Indium.Components.Assets
 
 @inherits LayoutComponentBase
+@implements IDisposable
 
 @inject NavigationManager NavigationManager
 @inject IConfiguration Config
+@inject Hermes.Modules.Usage.IUsageTracker Usage
 
 <IndiumThemeProvider DarkMode="false" IncludeTypography="true" />
 <MudDialogProvider />
@@ -73,6 +75,15 @@
         new()
         {
             Key = "3",
+            Name = "UserGuide",
+            Text = "User Guide",
+            // Before Admin, which most people can't open, so the guide sits with the
+            // tabs everyone uses.
+            NavigateUrl = "guide"
+        },
+        new()
+        {
+            Key = "4",
             Name = "Admin",
             Text = "Admin",
             NavigateUrl = "admin"
@@ -105,6 +116,36 @@
             AppId = parsed;
         }
 
+        // One page view per page shown, for Admin > Metrics. The first page arrives with
+        // the circuit rather than as a navigation, so it is recorded here.
+        NavigationManager.LocationChanged += OnLocationChanged;
+        TrackPage(NavigationManager.Uri);
+
         base.OnInitialized();
     }
+
+    private string? lastPage;
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => TrackPage(e.Location);
+
+    /// <summary>
+    /// Guide section links change only the fragment, and a filter can change only the
+    /// query, so neither counts as another view.
+    /// </summary>
+    private void TrackPage(string uri)
+    {
+        string page = uri.Split('?', '#')[0];
+        if (page == lastPage)
+        {
+            return;
+        }
+
+        lastPage = page;
+
+        // Not awaited: counting a view must never hold up showing the page, and the
+        // tracker logs and swallows its own failures.
+        _ = Usage.TrackPageViewAsync(uri);
+    }
+
+    public void Dispose() => NavigationManager.LocationChanged -= OnLocationChanged;
 }

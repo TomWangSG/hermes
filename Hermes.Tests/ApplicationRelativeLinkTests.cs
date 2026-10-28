@@ -51,6 +51,29 @@ public sealed class ApplicationRelativeLinkTests : BunitContext
         Assert.AreEqual("./admin/requirements-template.csv", link.GetAttribute("href"));
     }
 
+    /// <remarks>
+    /// The shared Header renders no tabs outside a known environment, so the Playwright
+    /// suite cannot click them; the tab list is checked here instead. Reflection because
+    /// the Header takes it as a private field of the layout.
+    /// </remarks>
+    [TestMethod]
+    public void EveryHeaderTabIsRelativeToTheApplication_AndTheGuideIsOne()
+    {
+        List<DevExpress.Blazor.DxMenuDataMapping> tabs = (List<DevExpress.Blazor.DxMenuDataMapping>)typeof(Hermes.Shared.MainLayout)
+            .GetField("Items", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(new Hermes.Shared.MainLayout())!;
+
+        foreach (DevExpress.Blazor.DxMenuDataMapping tab in tabs)
+        {
+            Assert.IsFalse(tab.NavigateUrl.StartsWith('/'), $"{tab.Text} links from the site root: {tab.NavigateUrl}");
+        }
+
+        DevExpress.Blazor.DxMenuDataMapping guide = tabs.Single(t => t.Text == "User Guide");
+        Assert.AreEqual("guide", guide.NavigateUrl);
+        Assert.AreSame(tabs[^1], tabs.Single(t => t.Text == "Admin"), "Admin comes last.");
+        Assert.AreSame(tabs[^2], guide, "The guide comes just before Admin.");
+    }
+
     [TestMethod]
     public void TheDocumentDownloadLinkIsRelativeToTheApplication()
     {
