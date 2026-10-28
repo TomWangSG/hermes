@@ -5,10 +5,17 @@
     align-items: start;
 }
 
+/*
+    The app bar is fixed and the window scrolls beneath it, so both offsets clear its
+    height: otherwise a section jumped to from the contents lands with its heading under
+    the bar, and the contents list itself slides under it once the page scrolls.
+*/
 .toc {
     position: sticky;
-    top: 16px;
+    top: calc(var(--mud-appbar-height, 64px) + 16px);
 }
+
+.toc ::deep .search { margin: 0 0 8px; }
 
 .toc ul { list-style: none; padding: 0; margin: 4px 0 0; }
 .toc li a {
@@ -23,7 +30,7 @@
 
 .guide ::deep .article { max-width: 860px; }
 
-section { scroll-margin-top: 16px; }
+section { scroll-margin-top: calc(var(--mud-appbar-height, 64px) + 16px); }
 section + section {
     margin-top: 28px;
     padding-top: 20px;

@@ -31,9 +31,14 @@
 
     <div class="guide">
         <nav aria-label="Guide contents" class="toc">
+            <MudTextField T="string" Value="query" ValueChanged="Filter" Immediate="true"
+                          DebounceInterval="150" Placeholder="Search the guide..."
+                          Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                          Clearable="true" Class="search" UserAttributes="@searchAttributes" />
             <MudText Typo="Typo.overline" Class="mud-text-secondary">Contents</MudText>
             <ul>
-                @foreach (Section s in sections)
+                @foreach (Section s in visible)
                 {
                     <li><a href="guide#@s.Id">@s.Title</a></li>
                 }
@@ -42,7 +47,11 @@
 
         @* One continuous article, like a wiki page: sections are headings on one surface. *@
         <MudPaper Class="article pa-6" Elevation="1">
-            @foreach (Section s in sections)
+            @if (visible.Count == 0)
+            {
+                <MudText Class="mud-text-secondary">Nothing in the guide matches "@query".</MudText>
+            }
+            @foreach (Section s in visible)
             {
                 <section id="@s.Id" aria-labelledby="@($"{s.Id}-title")">
                     <div class="section-header">
@@ -87,6 +96,57 @@
             new("admin", "Administration (admins)", AdminSection),
             new("help", "Getting help", HelpSection),
         ];
+        visible = sections;
+    }
+
+    private static readonly Dictionary<string, object> searchAttributes = new() { ["aria-label"] = "Search the guide" };
+
+    private string query = string.Empty;
+    private IReadOnlyList<Section> visible = [];
+
+    // Each section's words as rendered, keyed by id. Read from the page once, while every
+    // section is still on it, so search finds anything written in a section - not just its
+    // title - without keeping a second copy of the guide's text here.
+    private Dictionary<string, string> sectionText = [];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        // The ids go wrapped as one argument: a bare string[] would fill the params array and
+        // arrive in JavaScript as one argument per id.
+        try
+        {
+            string[] text = await JS.InvokeAsync<string[]>("guideSectionText", [sections.Select(s => s.Id).ToArray()]);
+            sectionText = sections.Select((s, i) => (s.Id, Text: text[i])).ToDictionary(x => x.Id, x => x.Text);
+        }
+        catch (JSException)
+        {
+            // A browser still holding a functions.js from before guideSectionText existed.
+            // Search falls back to titles rather than taking the whole page down.
+        }
+    }
+
+    /// <summary>
+    /// Keeps the sections holding every word typed, in any case and in any order; the
+    /// contents list shows only those, so it doubles as the list of results.
+    /// </summary>
+    private void Filter(string? value)
+    {
+        query = value ?? string.Empty;
+        string[] words = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+        visible = sections
+            .Where(s =>
+            {
+                // A section not yet read (search before the page finished loading) matches on its title.
+                string text = sectionText.GetValueOrDefault(s.Id) ?? s.Title;
+                return words.All(w => text.Contains(w, StringComparison.OrdinalIgnoreCase));
+            })
+            .ToList();
     }
 
     private async Task CopyLink(Section s)

@@ -47,6 +47,27 @@ test.describe('User Guide', () => {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`${baseURL}guide#not-required`);
   });
 
+  test('search keeps only the sections whose text holds every word typed', async ({ page }) => {
+    await gotoApp(page, '/guide');
+    await waitForCircuit(page);
+
+    const search = page.getByPlaceholder('Search the guide...');
+    const contents = page.getByRole('navigation', { name: 'Guide contents' }).getByRole('link');
+
+    // "Bulk Import" is only written in the body of the Admin and Who-can-do-what sections, not in a title.
+    await search.fill('bulk IMPORT');
+    await expect(contents).toHaveText(['Who can see and do what', 'Administration (admins)']);
+    await expect(page.locator('section#access')).toBeVisible();
+    await expect(page.locator('section#piyovi')).toHaveCount(0);
+
+    await search.fill('zzqx nothing');
+    await expect(page.getByText('Nothing in the guide matches "zzqx nothing".')).toBeVisible();
+    await expect(contents).toHaveCount(0);
+
+    await search.fill('');
+    await expect(contents).toHaveText(guideSections.map(([, title]) => title));
+  });
+
   test('reads at phone width without scrolling sideways', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await gotoApp(page, '/guide');
