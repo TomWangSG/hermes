@@ -16,6 +16,11 @@ async function downloadFileFromStream(fileName, contentStreamReference) {
     URL.revokeObjectURL(url);
 }
 
+// The User Guide's search reads each section's text from the page, in the order asked.
+function guideSectionText(ids) {
+    return ids.map(id => document.getElementById(id)?.textContent ?? '');
+}
+
 function triggerFileDownload(fileName, url) {
     const anchorElement = document.createElement('a');
     anchorElement.href = url;

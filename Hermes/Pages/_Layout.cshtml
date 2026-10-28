@@ -20,22 +20,24 @@
        so nobody mistakes test for production. Same convention as ToolMasterBlazor. *@
     @if (Env.IsEnvironment("Production"))
     {
-        <link href="css/Indium_Light/bootstrap-prod.css" rel="stylesheet" />
+        <link href="~/css/Indium_Light/bootstrap-prod.css" rel="stylesheet" asp-append-version="true" />
     }
     else if (Env.IsEnvironment("Testing"))
     {
-        <link href="css/Indium_Light/bootstrap-test.css" rel="stylesheet" />
+        <link href="~/css/Indium_Light/bootstrap-test.css" rel="stylesheet" asp-append-version="true" />
     }
     else if (Env.IsEnvironment("Development"))
     {
-        <link href="css/Indium_Light/bootstrap-dev.css" rel="stylesheet" />
+        <link href="~/css/Indium_Light/bootstrap-dev.css" rel="stylesheet" asp-append-version="true" />
     }
     else
     {
-        <link href="css/Indium_Light/bootstrap-other.css" rel="stylesheet" />
+        <link href="~/css/Indium_Light/bootstrap-other.css" rel="stylesheet" asp-append-version="true" />
     }
-    <link href="css/site.css" rel="stylesheet" />
-    <link href="Hermes.styles.css" rel="stylesheet" />
+    @* asp-append-version stamps each URL with a hash of the file, so a browser fetches it
+       again whenever it changes rather than running a cached copy against newer markup. *@
+    <link href="~/css/site.css" rel="stylesheet" asp-append-version="true" />
+    <link href="~/Hermes.styles.css" rel="stylesheet" asp-append-version="true" />
     <link href="https://fonts.googleapis.com/css?family=Roboto:300,400,500,700&display=swap" rel="stylesheet" />
     <!-- End of Custom CSS stuff -->
     <!-- Start of DevExpress stuff -->
@@ -74,7 +76,7 @@
         <a class="dismiss">&#x1F5D9;</a>
     </div>
 
-    <script src="js/functions.js"></script>
+    <script src="~/js/functions.js" asp-append-version="true"></script>
     <script src="_framework/blazor.server.js"></script>
     <script src="_content/MudBlazor/MudBlazor.min.js"></script>
 </body>
