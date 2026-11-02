@@ -607,3 +607,67 @@ public static class UsageEventType
     public const string PageView = "PageView";
     public const string Feature = "Feature";
 }
+
+/// <summary>
+/// One applied bulk import file, and the journal that lets it be undone.
+/// </summary>
+/// <remarks>
+/// Only files that changed something are recorded. Undo marks the batch rather than
+/// deleting it, so the history keeps showing what was loaded and who took it back.
+/// </remarks>
+public class ImportBatch
+{
+    public int Id { get; set; }
+
+    /// <summary>As the browser reported it. Null when the caller did not say.</summary>
+    public string? FileName { get; set; }
+
+    /// <summary>
+    /// UTC, to the millisecond. Every row the import wrote carries exactly this value as
+    /// its CreatedOn or ModifiedOn, which is how undo tells an untouched row from one
+    /// changed since.
+    /// </summary>
+    public DateTime ImportedOn { get; set; }
+
+    public string ImportedBy { get; set; } = default!;
+    public int Scopes { get; set; }
+    public DateTime? UndoneOn { get; set; }
+    public string? UndoneBy { get; set; }
+
+    public List<ImportBatchChange> Changes { get; set; } = [];
+}
+
+/// <summary>
+/// One row an import created or changed, with what it held before, so undo can put it back.
+/// </summary>
+/// <remarks>
+/// Exactly one of <see cref="RequirementId"/> and <see cref="ContactId"/> is set
+/// (<c>CK_ImportBatchChange_OneTarget</c>). The Previous columns are null for a row
+/// the import created - there was no earlier state to return to.
+/// </remarks>
+public class ImportBatchChange
+{
+    public int Id { get; set; }
+    public int ImportBatchId { get; set; }
+    public int? RequirementId { get; set; }
+    public int? ContactId { get; set; }
+
+    /// <summary>One of <see cref="ImportBatchChangeType"/>.</summary>
+    public string Change { get; set; } = default!;
+
+    public bool? PreviousIsActive { get; set; }
+    public bool? PreviousIsRequired { get; set; }
+    public string? PreviousRecipientType { get; set; }
+    public string? PreviousContactName { get; set; }
+
+    public CustomerDocumentRequirement? Requirement { get; set; }
+    public CustomerContact? Contact { get; set; }
+}
+
+/// <summary>The values <c>CK_ImportBatchChange_Change</c> permits.</summary>
+public static class ImportBatchChangeType
+{
+    public const string Created = "Created";
+    public const string Updated = "Updated";
+    public const string Reactivated = "Reactivated";
+}
