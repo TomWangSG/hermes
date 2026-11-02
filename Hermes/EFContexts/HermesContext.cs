@@ -34,6 +34,8 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
     public DbSet<ShipCarrier> ShipCarriers => Set<ShipCarrier>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
     public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
+    public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<ImportBatchChange> ImportBatchChanges => Set<ImportBatchChange>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -265,6 +267,43 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.Property(e => e.EventType).HasMaxLength(20).IsRequired();
             entity.Property(e => e.Name).HasMaxLength(200).IsRequired();
             entity.HasIndex(e => e.OccurredOn);
+        });
+
+        // Created by SQL\v1.7\Hermes - Import History.sql.
+        modelBuilder.Entity<ImportBatch>(entity =>
+        {
+            entity.ToTable("ImportBatch");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.FileName).HasMaxLength(260);
+            entity.Property(e => e.ImportedBy).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.UndoneBy).HasMaxLength(100);
+            entity.HasIndex(e => e.ImportedOn);
+
+            entity.HasMany(e => e.Changes)
+                  .WithOne()
+                  .HasForeignKey(e => e.ImportBatchId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ImportBatchChange>(entity =>
+        {
+            entity.ToTable("ImportBatchChange");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Change).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.PreviousRecipientType).HasMaxLength(10);
+            entity.Property(e => e.PreviousContactName).HasMaxLength(150);
+
+            // Navigations rather than bare ids: a created row has no id until it is
+            // saved, and this lets the row and its journal entry go in one SaveChanges.
+            entity.HasOne(e => e.Requirement)
+                  .WithMany()
+                  .HasForeignKey(e => e.RequirementId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(e => e.Contact)
+                  .WithMany()
+                  .HasForeignKey(e => e.ContactId)
+                  .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ShipCarrier>(entity =>

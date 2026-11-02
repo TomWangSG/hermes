@@ -68,6 +68,40 @@ public sealed class AdminPageAuthorizationTests : BunitContext
         StringAssert.Contains(markup, "Test Email");
     }
 
+    [TestMethod]
+    public void BulkImportShowsNothingAndReadsNothingOutsideTheAdminPolicy()
+    {
+        // Rendered on its own, not through the Admin page: the component must hold the
+        // rule itself, so moving it onto another screen cannot open import and undo up.
+        Mock<IRequirementImportService> import = new();
+        Services.AddSingleton(import.Object);
+        AddAuthorization().SetAuthorized("HQ_SECURITY\\csr").SetPolicies("User", "CustomerService");
+
+        Render<MudBlazor.MudPopoverProvider>();
+        string markup = Render<Hermes.Components.RequirementImport>().Markup;
+
+        Assert.IsFalse(markup.Contains("Choose a CSV file"), "Upload is Admin only.");
+        Assert.IsFalse(markup.Contains("Recent imports"), "Undo is Admin only.");
+        import.Verify(i => i.ListImportsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestMethod]
+    public void BulkImportShowsUploadAndHistoryToAnAdministrator()
+    {
+        Mock<IRequirementImportService> import = new();
+        import.Setup(i => i.ListImportsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        Services.AddSingleton(import.Object);
+        AddAuthorization().SetAuthorized("HQ_SECURITY\\admin")
+            .SetPolicies("User", "Shipping", "CustomerService", "Admin");
+
+        Render<MudBlazor.MudPopoverProvider>();
+        string markup = Render<Hermes.Components.RequirementImport>().Markup;
+
+        StringAssert.Contains(markup, "Choose a CSV file");
+        StringAssert.Contains(markup, "Recent imports");
+        import.Verify(i => i.ListImportsAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private IRenderedComponent<Admin> RenderAdmin()
     {
         // The tab headers sit in MudBlazor popovers' context, as the row tooltips do.
