@@ -54,9 +54,10 @@ test.describe('User Guide', () => {
     const search = page.getByPlaceholder('Search the guide...');
     const contents = page.getByRole('navigation', { name: 'Guide contents' }).getByRole('link');
 
-    // "Bulk Import" is only written in the body of the Admin and Who-can-do-what sections, not in a title.
+    // "Bulk Import" is written in the body of these three sections, and in none of their titles.
     await search.fill('bulk IMPORT');
-    await expect(contents).toHaveText(['Who can see and do what', 'Administration (admins)']);
+    await expect(contents).toHaveText(
+      ['Who can see and do what', 'Importing many customers at once (admins)', 'Administration (admins)']);
     await expect(page.locator('section#access')).toBeVisible();
     await expect(page.locator('section#piyovi')).toHaveCount(0);
 

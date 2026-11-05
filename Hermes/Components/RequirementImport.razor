@@ -65,7 +65,9 @@
 
         <MudText Typo="Typo.caption" Class="d-block mt-2">
             Columns: <strong>CustNum</strong>, CustSeq, SiteRef, DocumentCode, Required, Email,
-            RecipientType, ContactName — matched by name, in any order.
+            RecipientType, ContactName — matched by name, in any order. The Document_Email
+            export's own headings (Customer, Ship-To, Site, Document, Required(active),
+            Receipient Email) work as they are.
             Blank <strong>CustSeq</strong> means every ship-to and blank <strong>SiteRef</strong>
             means every site. A row with an email and no document code adds a recipient of
             <em>every</em> document.
@@ -96,6 +98,21 @@
 
     @if (preview is not null)
     {
+        @if (preview.IgnoredColumns.Count > 0)
+        {
+            @* A warning, not an error: workbooks carry note columns. But a misspelt heading
+               lands here too, and would otherwise drop that column without a word. *@
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                <MudText Typo="Typo.body2">
+                    Hermes did not recognise
+                    @(preview.IgnoredColumns.Count == 1 ? "this column" : "these columns") and ignored
+                    @(preview.IgnoredColumns.Count == 1 ? "it" : "them"):
+                    <strong>@string.Join(", ", preview.IgnoredColumns.Select(c => $"\"{c}\""))</strong>.
+                    If one of them holds data you meant to import, rename its heading and upload again.
+                </MudText>
+            </MudAlert>
+        }
+
         @if (preview.Errors.Count > 0)
         {
             <MudPaper Class="pa-4 mb-4" Elevation="1">

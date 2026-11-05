@@ -72,6 +72,13 @@ public sealed record ImportPreview
     /// <summary>Total data lines read, including ones that turned out to be in error.</summary>
     public required int LinesRead { get; init; }
 
+    /// <summary>
+    /// Header columns that matched nothing and were skipped. Not an error - workbooks carry
+    /// notes - but shown, because a misspelt Email heading would otherwise import every
+    /// row as a requirement with no recipient and look like it had worked.
+    /// </summary>
+    public IReadOnlyList<string> IgnoredColumns { get; init; } = [];
+
     public bool CanApply => Errors.Count == 0 && Items.Count > 0;
 
     public int RequirementsCreated => Items.Count(i => i.Requirement == ImportChange.Created);
@@ -340,7 +347,8 @@ public sealed partial class RequirementImportService(
         {
             // Read errors first: they are the ones that have to be fixed in the file.
             Errors = [.. errors, .. planned.Errors],
-            LinesRead = dataRows.Count
+            LinesRead = dataRows.Count,
+            IgnoredColumns = map!.Ignored
         };
 
         static ImportPreview Empty(List<ImportError> errors) => new()

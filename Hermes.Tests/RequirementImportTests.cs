@@ -76,6 +76,41 @@ public sealed class RequirementImportTests
         Assert.IsFalse(map.Has(HeaderMap.Column.SiteRef), "An absent column must not be invented.");
     }
 
+    [TestMethod]
+    public async Task Preview_ReadsTheDocumentEmailExportAsExported()
+    {
+        // The list the configuration is kept in, BOM, trailing space and misspelling
+        // included. Missing "Receipient Email" once meant every row imported as a
+        // requirement with no recipient, which looked like success.
+        // Concatenated: a raw literal would not turn \uFEFF into a BOM.
+        ImportPreview preview = await Preview("\uFEFF" + """
+            Customer ,Ship-To,Site,Document,Required(active),Receipient Email
+            1121,8,APO,PACKSLIP,1,jlen@indium.com
+            1121,8,APO,COO,0,jlen@indium.com
+            1121,8,APO,PACKSLIP,1,jlen@indium.com
+            """);
+
+        Assert.IsTrue(preview.CanApply, preview.Errors.FirstOrDefault()?.Message);
+        Assert.AreEqual(0, preview.IgnoredColumns.Count, string.Join(", ", preview.IgnoredColumns));
+        Assert.AreEqual(2, preview.RequirementsCreated);
+        Assert.AreEqual(2, preview.RecipientsCreated);
+        Assert.AreEqual(1, preview.Unchanged, "A repeated row is already configured, not an error.");
+        Assert.IsFalse(preview.Rows[1].IsRequired, "Required(active) 0 must read as optional.");
+    }
+
+    [TestMethod]
+    public async Task Preview_NamesColumnsItDidNotRecognise()
+    {
+        ImportPreview preview = await Preview("""
+            CustNum,DocumentCode,Recipeint Email,Notes
+            9033502,PACKSLIP,jane@example.com,call first
+            """);
+
+        Assert.IsTrue(preview.CanApply, "An unrecognised column is a warning, not an error.");
+        CollectionAssert.AreEqual(new[] { "Recipeint Email", "Notes" }, preview.IgnoredColumns.ToArray());
+        Assert.AreEqual(0, preview.RecipientsCreated);
+    }
+
     // ------------------------------------------------------------------ validation
 
     [TestMethod]

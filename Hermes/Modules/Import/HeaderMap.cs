@@ -12,7 +12,9 @@ namespace Hermes.Modules.Import;
 /// </para>
 /// <para>
 /// Unrecognised columns are ignored, not rejected. The workbook carries notes and working
-/// columns that are none of Hermes' business.
+/// columns that are none of Hermes' business. They are listed in <see cref="Ignored"/>,
+/// though, so a heading Hermes failed to recognise shows on the preview rather than
+/// quietly dropping a column of data.
 /// </para>
 /// </remarks>
 public sealed class HeaderMap
@@ -39,15 +41,25 @@ public sealed class HeaderMap
         [Column.CustSeq] = ["custseq", "shipto", "shiptoseq", "shiptonumber", "seq", "sequence"],
         [Column.SiteRef] = ["siteref", "site", "siteid", "shippingsite"],
         [Column.DocumentCode] = ["documentcode", "doccode", "document", "doc", "code", "documenttype"],
-        [Column.Required] = ["required", "isrequired", "mandatory", "req", "requiredoptional"],
-        [Column.Email] = ["email", "emailaddress", "recipient", "recipientemail", "address", "sendto"],
+        // "Required(active)" and "Receipient Email" are the headings of the Document_Email
+        // export the configuration is maintained in, misspelling included.
+        [Column.Required] = ["required", "isrequired", "mandatory", "req", "requiredoptional", "requiredactive"],
+        [Column.Email] = ["email", "emailaddress", "recipient", "recipientemail", "receipientemail",
+                          "recepientemail", "address", "sendto"],
         [Column.RecipientType] = ["recipienttype", "type", "sendas", "tocbcc", "tocccbcc"],
         [Column.ContactName] = ["contactname", "contact", "name", "recipientname"]
     };
 
     private readonly Dictionary<Column, int> _positions;
 
-    private HeaderMap(Dictionary<Column, int> positions) => _positions = positions;
+    private HeaderMap(Dictionary<Column, int> positions, IReadOnlyList<string> ignored)
+    {
+        _positions = positions;
+        Ignored = ignored;
+    }
+
+    /// <summary>Headings that matched no column, as written in the file.</summary>
+    public IReadOnlyList<string> Ignored { get; }
 
     /// <summary>The field this column points at, trimmed, or null when absent or blank.</summary>
     public string? Value(TextRecord record, Column column) =>
@@ -61,6 +73,7 @@ public sealed class HeaderMap
         problem = null;
 
         Dictionary<Column, int> positions = [];
+        List<string> ignored = [];
 
         for (int i = 0; i < header.Fields.Count; i++)
         {
@@ -71,6 +84,8 @@ public sealed class HeaderMap
                 continue;
             }
 
+            bool matched = false;
+
             foreach ((Column column, string[] aliases) in Aliases)
             {
                 // First match wins, so a file with both "Email" and "Recipient Email"
@@ -78,8 +93,14 @@ public sealed class HeaderMap
                 if (!positions.ContainsKey(column) && aliases.Contains(normalised))
                 {
                     positions[column] = i;
+                    matched = true;
                     break;
                 }
+            }
+
+            if (!matched)
+            {
+                ignored.Add(header.Fields[i].Trim());
             }
         }
 
@@ -99,7 +120,7 @@ public sealed class HeaderMap
             return false;
         }
 
-        map = new HeaderMap(positions);
+        map = new HeaderMap(positions, ignored);
         return true;
     }
 

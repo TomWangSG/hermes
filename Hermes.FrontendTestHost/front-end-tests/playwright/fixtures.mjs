@@ -31,6 +31,7 @@ export const guideSections = [
   ['dashboard', 'The dashboard'],
   ['transactions', 'Searching transactions'],
   ['customers', 'Setting up a customer (Customer Service)'],
+  ['bulk-import', 'Importing many customers at once (admins)'],
   ['admin', 'Administration (admins)'],
   ['help', 'Getting help'],
 ];
