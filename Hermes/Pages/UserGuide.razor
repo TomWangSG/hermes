@@ -14,8 +14,8 @@
     rules here are the code's: SytelineShipmentReader (what a search matches),
     PacketStatusService (the colours), DocumentService and DocumentStore options (upload
     limits), RequirementWaiverService (not required), PiyoviRetrievalService,
-    DistributionService and Distribution options (sending), appsettings
-    AuthorizationPolicyGroups (who may do what).
+    DistributionService and Distribution options (sending), RequirementImportService and
+    HeaderMap (bulk import), appsettings AuthorizationPolicyGroups (who may do what).
 
     Section links are "guide#id" rather than "#id": the base href is /Hermes/ when deployed,
     so a bare fragment would resolve to Find a Shipment.
@@ -93,6 +93,7 @@
             new("dashboard", "The dashboard", DashboardSection),
             new("transactions", "Searching transactions", TransactionsSection),
             new("customers", "Setting up a customer (Customer Service)", CustomersSection),
+            new("bulk-import", "Importing many customers at once (admins)", BulkImportSection),
             new("admin", "Administration (admins)", AdminSection),
             new("help", "Getting help", HelpSection),
         ];
@@ -406,6 +407,45 @@
         </ul>
     </div>;
 
+    private RenderFragment BulkImportSection => @<div>
+        <p>@Ui("Admin") &gt; @Ui("Bulk Import") loads document requirements and recipients for many customers from one CSV file. It sets up the same things as @Ui("Customer Requirements"), one row at a time.</p>
+        <ol>
+            <li>Save the spreadsheet as CSV. The Document_Email list can be uploaded exactly as it is exported; there's no need to rename its columns.</li>
+            <li>Select @Ui("Choose a CSV file"). Hermes reads the file and shows what it <em>would</em> change. Nothing is written yet.</li>
+            <li>Check the preview. The chips at the top count documents to add or update, recipient changes, and rows already set up. Turn on @Ui("Only rows that change something") to hide the rest.</li>
+            <li>If there are problems, fix those lines in the spreadsheet and upload it again. Each problem gives its line number as Excel shows it.</li>
+            <li>Select @Ui("Apply") (the button counts the changes, as in "Apply 120 changes"). The file is written in one go, and appears under @Ui("Recent imports").</li>
+            <li>To check it worked, upload the same file again. It should say every row is already configured.</li>
+        </ol>
+        <p>Each row is one customer, ship-to, site, document and recipient. Columns are matched by heading, in any order, ignoring case, spaces and punctuation:</p>
+        <div class="table-wrap">
+            <table>
+                <thead><tr><th>Column</th><th>Also accepted</th><th>Left blank</th></tr></thead>
+                <tbody>
+                    <tr><td>CustNum</td><td>Customer, Customer Number, Cust No</td><td>Not allowed.</td></tr>
+                    <tr><td>CustSeq</td><td>Ship-To, Ship To Seq, Seq</td><td>Every ship-to for the customer.</td></tr>
+                    <tr><td>SiteRef</td><td>Site, Site ID, Shipping Site</td><td>Every site.</td></tr>
+                    <tr><td>DocumentCode</td><td>Document, Doc Code, Document Type</td><td>The recipient receives every document.</td></tr>
+                    <tr><td>Required</td><td>Required(active), Mandatory, Req</td><td>Required. 1, Y, Yes or True means required; 0, N, No or False means optional.</td></tr>
+                    <tr><td>Email</td><td>Receipient Email, Recipient Email, Email Address</td><td>Only the document requirement is set up, with no recipient.</td></tr>
+                    <tr><td>RecipientType</td><td>Type, Send As</td><td>To. Otherwise To, CC or BCC.</td></tr>
+                    <tr><td>ContactName</td><td>Contact, Name</td><td>Any name already held is kept.</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <p>Any other column is ignored, and the preview names it in a yellow warning. If that warning names a column you meant to import, the heading is misspelled: rename it and upload again.</p>
+        <ul>
+            <li>Importing only adds and updates. Nothing in Hermes that the file doesn't mention changes, and nothing is ever removed. A 0 under Required makes a document optional; it doesn't take it off the customer. Remove things on @Ui("Customer Requirements").</li>
+            <li>Every document code must already be in the @Ui("Document Catalogue"). @Ui("Download template") lists the codes available today.</li>
+            <li>A file with any problem isn't applied at all, so you never end up with half a file.</li>
+            <li>Each customer, ship-to and site in the file must still have at least one required document afterwards.</li>
+            <li>The same document can't be required on one line and optional on another for the same customer, ship-to and site.</li>
+            <li>Rows repeated in the file are harmless; the second copy counts as already configured.</li>
+            <li>A file can have up to 20,000 rows and be up to 8 MB. Split a longer list into parts (Part_01, Part_02 and so on) and import each in turn. Each part is listed, and can be undone, separately.</li>
+        </ul>
+        <p>To take a file back, select @Ui("Undo") beside it under @Ui("Recent imports"). Every row the file changed goes back to how it was. Rows someone has changed since, on @Ui("Customer Requirements") or by a later import, are left as they are and listed.</p>
+    </div>;
+
     private RenderFragment AdminSection => @<div>
         <div class="table-wrap">
             <table>
@@ -414,11 +454,9 @@
                     <tr>
                         <td>@Ui("Bulk Import")</td>
                         <td>
-                            Loading many customers at once from a CSV. Start from @Ui("Download template").
-                            Uploading shows what would change; nothing is written until you apply it, and a file
-                            with any error is not applied at all. Importing only adds or updates. To take a
-                            file back, use @Ui("Undo") under @Ui("Recent imports"); rows changed since the
-                            import are left as they are and listed.
+                            Loading many customers at once from a CSV, such as the Document_Email list.
+                            Nothing is written until you apply it, and an applied file can be undone.
+                            See <a href="guide#bulk-import">Importing many customers at once</a>.
                         </td>
                     </tr>
                     <tr>
