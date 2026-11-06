@@ -1,4 +1,6 @@
-﻿using Hermes.EFContexts;
+﻿using System.Data.Common;
+using Dapper;
+using Hermes.EFContexts;
 using Hermes.EFModels;
 
 namespace Hermes.Modules.Services;
@@ -445,42 +447,55 @@ public sealed class CustomerConfigService(
     public async Task<IReadOnlyList<ConfigScopeSummary>> ListConfiguredScopesAsync(
         CancellationToken ct = default)
     {
-        await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-
+        // Dapper, not EF: a read-only summary whose shape is not an entity - the house
+        // split. The connection comes off the DbContext as in TransactionSearchService, so
+        // the EF in-memory provider cannot run this; it is tested against a real server.
+        //
+        // Counted in the database, one row per scope. This runs after every edit on the
+        // admin screen, and the version that loaded both tables and counted in memory was
+        // scopes x rows - ~10 seconds per click once a bulk import had filled them.
+        //
+        // UNION ALL then GROUP BY, rather than a join: a scope with contacts but no
+        // requirements yet must still be listed, or half-finished configuration becomes
+        // invisible, and GROUP BY treats the NULL "all ship-tos" / "all sites" values as
+        // equal where a join condition would not.
+        //
         // Only active rows are counted, but a scope whose rows are all deactivated still
         // appears - it exists and someone may want to re-enable it.
-        List<CustomerDocumentRequirement> requirements = await context.CustomerDocumentRequirements
-            .ToListAsync(ct)
+        const string sql = """
+            SELECT   CustNum, CustSeq, SiteRef,
+                     SUM(Required)   AS RequiredDocuments,
+                     SUM(Optional)   AS OptionalDocuments,
+                     SUM(Recipients) AS Recipients
+            FROM (
+                SELECT CustNum, CustSeq, SiteRef,
+                       CASE WHEN IsActive = 1 AND IsRequired = 1 THEN 1 ELSE 0 END AS Required,
+                       CASE WHEN IsActive = 1 AND IsRequired = 0 THEN 1 ELSE 0 END AS Optional,
+                       0                                                          AS Recipients
+                FROM   dbo.CustomerDocumentRequirement
+                UNION ALL
+                SELECT CustNum, CustSeq, SiteRef,
+                       0, 0,
+                       CASE WHEN IsActive = 1 THEN 1 ELSE 0 END
+                FROM   dbo.CustomerContact
+            ) AS configured
+            GROUP BY CustNum, CustSeq, SiteRef
+            ORDER BY CustNum, SiteRef, CustSeq;
+            """;
+
+        await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        DbConnection connection = context.Database.GetDbConnection();
+
+        IEnumerable<ScopeCountRow> rows = await connection
+            .QueryAsync<ScopeCountRow>(new CommandDefinition(sql, cancellationToken: ct))
             .ConfigureAwait(false);
 
-        List<CustomerContact> contacts = await context.CustomerContacts
-            .ToListAsync(ct)
-            .ConfigureAwait(false);
-
-        // Union of both tables: a scope with contacts but no requirements yet is still
-        // worth showing, otherwise half-finished configuration becomes invisible.
-        IEnumerable<ConfigScope> scopes = requirements
-            .Select(r => new ConfigScope(r.CustNum, r.CustSeq, r.SiteRef))
-            .Concat(contacts.Select(k => new ConfigScope(k.CustNum, k.CustSeq, k.SiteRef)))
-            .Distinct();
-
-        return scopes
-            .Select(scope => new ConfigScopeSummary(
-                scope,
-                RequiredDocuments: requirements.Count(r =>
-                    Same(r.CustNum, r.CustSeq, r.SiteRef, scope) && r.IsActive && r.IsRequired),
-                OptionalDocuments: requirements.Count(r =>
-                    Same(r.CustNum, r.CustSeq, r.SiteRef, scope) && r.IsActive && !r.IsRequired),
-                Recipients: contacts.Count(k =>
-                    Same(k.CustNum, k.CustSeq, k.SiteRef, scope) && k.IsActive)))
-            .OrderBy(s => s.Scope.CustNum)
-            .ThenBy(s => s.Scope.SiteRef)
-            .ThenBy(s => s.Scope.CustSeq)
+        return rows
+            .Select(r => new ConfigScopeSummary(
+                new ConfigScope(r.CustNum, r.CustSeq, r.SiteRef),
+                r.RequiredDocuments, r.OptionalDocuments, r.Recipients))
             .ToList();
     }
-
-    private static bool Same(string custNum, int? custSeq, string? siteRef, ConfigScope scope) =>
-        custNum == scope.CustNum && custSeq == scope.CustSeq && siteRef == scope.SiteRef;
 
     /// <summary>
     /// Blank and whitespace both mean "all sites"; store null so lookups match.
@@ -495,6 +510,11 @@ public sealed class CustomerConfigService(
     /// </remarks>
     private static string? Normalise(string? siteRef) =>
         string.IsNullOrWhiteSpace(siteRef) ? null : siteRef.Trim().ToUpperInvariant();
+
+    /// <summary>One row of <see cref="ListConfiguredScopesAsync"/>, as Dapper reads it.</summary>
+    private sealed record ScopeCountRow(
+        string CustNum, int? CustSeq, string? SiteRef,
+        int RequiredDocuments, int OptionalDocuments, int Recipients);
 
     private static ConfigContact Map(CustomerContact contact) =>
         new(contact.Id, contact.DocumentTypeId, contact.Email, contact.ContactName,
