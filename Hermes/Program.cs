@@ -559,16 +559,19 @@ if (isLocal)
     // way to see how per-document recipients group into messages.
     app.MapGet("/diagnostics/distribution/plan", async (
         int packetId,
+        bool? split,
         IDistributionService distribution,
         CancellationToken ct) =>
     {
-        DistributionPlan plan = await distribution.PlanAsync(packetId, ct);
+        DistributionPlan plan = await distribution.PlanAsync(packetId, split ?? false, ct);
 
         return Results.Json(new
         {
             packetId,
             plan.CanSend,
             plan.Blocked,
+            plan.SplitInto,
+            plan.IsSplit,
             plan.IsOversizedWarning,
             totalBytes = plan.TotalBytes,
             plan.UnroutedDocumentCodes,
@@ -577,7 +580,8 @@ if (isLocal)
                 to = m.Recipients.Select(r => r.Email),
                 documents = m.DocumentCodes,
                 files = m.Documents.Select(d => d.OriginalFileName),
-                bytes = m.TotalBytes
+                bytes = m.TotalBytes,
+                part = $"{m.Part} of {m.PartCount}"
             })
         });
     });
@@ -587,10 +591,11 @@ if (isLocal)
     // customer's - but it is a real send, and it writes real EmailSend rows.
     app.MapGet("/diagnostics/distribution/send", async (
         int packetId,
+        bool? split,
         IDistributionService distribution,
         CancellationToken ct) =>
     {
-        DistributionResult result = await distribution.SendAsync(packetId, "diagnostics", ct);
+        DistributionResult result = await distribution.SendAsync(packetId, "diagnostics", split ?? false, ct);
 
         return Results.Json(new { packetId, result.Ok, result.SendIds, result.Error });
     });

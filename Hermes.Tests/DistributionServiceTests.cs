@@ -170,6 +170,172 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public async Task Plan_SizeBlockNamesTheRecipientAndTheLargestFiles()
+    {
+        // The block replaces the send button, so it has to tell the technician what to
+        // change - which files, and whose email they are on.
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 3 * 1024 * 1024);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "ap@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf", sizeBytes: 512 * 1024);
+        f.AddDocument(coa, "scan.pdf", sizeBytes: 3 * 1024 * 1024);
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend);
+        StringAssert.Contains(plan.Blocked, "ap@example.com");
+        StringAssert.Contains(plan.Blocked, "3.5 MB");
+        StringAssert.Contains(plan.Blocked, "smaller copies: scan.pdf (3 MB), slip.pdf (0.5 MB)");
+    }
+
+    // ------------------------------------------------------------------ splitting
+
+    /// <summary>
+    /// Three documents for one recipient, 14 KB in all under a 10 KB ceiling: too large
+    /// for one email, but no file too large on its own.
+    /// </summary>
+    private static async Task<Fixture> OversizedButSplittableAsync()
+    {
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 10_000);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType invoice = f.AddType("COMMINV", "Commercial Invoice", 20);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 30);
+
+        foreach (DocumentType type in new[] { slip, invoice, coa })
+        {
+            f.AddRequirement(type);
+            f.AddContact(type, "ap@example.com");
+        }
+
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf", sizeBytes: 6_000);
+        f.AddDocument(invoice, "invoice.pdf", sizeBytes: 4_000);
+        f.AddDocument(coa, "coa.pdf", sizeBytes: 4_000);
+        await f.SaveAsync();
+
+        return f;
+    }
+
+    [TestMethod]
+    public async Task Plan_OffersASplitWhenOnlyTheTotalIsTooLarge()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend, "Splitting is the technician's choice, never automatic.");
+        Assert.IsTrue(plan.CanSplit);
+        Assert.AreEqual(2, plan.SplitInto);
+    }
+
+    [TestMethod]
+    public async Task Plan_SplitsIntoTheFewestEmailsEachUnderTheCeiling()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId, splitOversized: true);
+
+        Assert.IsTrue(plan.CanSend);
+        Assert.IsTrue(plan.IsSplit);
+        Assert.AreEqual(2, plan.Messages.Count);
+        Assert.IsTrue(plan.Messages.All(m => m.TotalBytes <= 10_000));
+
+        CollectionAssert.AreEquivalent(
+            new[] { "slip.pdf", "invoice.pdf", "coa.pdf" },
+            plan.Messages.SelectMany(m => m.Documents).Select(d => d.OriginalFileName).ToArray(),
+            "Every file goes exactly once.");
+
+        Assert.IsTrue(plan.Messages.All(m => m.Recipients.Single().Email == "ap@example.com"),
+            "Splitting changes how many emails, never who receives them.");
+
+        CollectionAssert.AreEqual(new[] { 1, 2 }, plan.Messages.Select(m => m.Part).ToArray());
+        Assert.IsTrue(plan.Messages.All(m => m.PartCount == 2));
+
+        // Part 1 carries the first document on the checklist, so the parts read in order.
+        Assert.AreEqual("slip.pdf", plan.Messages[0].Documents[0].OriginalFileName);
+    }
+
+    [TestMethod]
+    public async Task Plan_DoesNotOfferASplitWhenOneFileIsTooLargeOnItsOwn()
+    {
+        // No split can help: every email that file could go in is over the ceiling.
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 10_000);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        f.AddContact(slip, "ap@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "huge-scan.pdf", sizeBytes: 12_000);
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId, splitOversized: true);
+
+        Assert.IsFalse(plan.CanSend);
+        Assert.IsFalse(plan.CanSplit);
+        StringAssert.Contains(plan.Blocked, "huge-scan.pdf");
+        StringAssert.Contains(plan.Blocked, "on its own");
+    }
+
+    [TestMethod]
+    public async Task Send_WithoutSplittingStillRefusesAnOversizedPacket()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        Assert.AreEqual(0, f.Sent.Count);
+    }
+
+    [TestMethod]
+    public async Task Send_SplitSendsEachPartNumberedInOneBatch()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester", splitOversized: true);
+
+        Assert.IsTrue(result.Ok);
+        Assert.AreEqual(2, f.Sent.Count);
+        StringAssert.EndsWith(f.Sent[0].Subject, "- part 1 of 2");
+        StringAssert.EndsWith(f.Sent[1].Subject, "- part 2 of 2");
+
+        // In the body too, so a recipient who opens one part knows to look for the rest.
+        StringAssert.Contains(f.Sent[0].PlainTextBody, "This is email 1 of 2.");
+        StringAssert.Contains(f.Sent[1].HtmlBody, "This is email 2 of 2.");
+
+        // One send, however many emails: the retry limit counts batches.
+        await using HermesContext check = f.Context();
+        Assert.AreEqual(1, await check.EmailSends.Select(s => s.SendBatch).Distinct().CountAsync());
+    }
+
+    [TestMethod]
+    public async Task Send_AnEmailThatWasNotSplitCarriesNoPartNumber()
+    {
+        Fixture f = await Fixture.CreateAsync();
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        f.AddContact(slip, "ap@example.com");
+        await f.SaveAsync();
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester", splitOversized: true);
+
+        Assert.IsFalse(f.Sent.Single().Subject.Contains("part"));
+        Assert.IsFalse(f.Sent.Single().PlainTextBody.Contains("This is email"));
+    }
+
+    [TestMethod]
     public async Task Send_CountsTheRetryLimitInBatchesNotMessages()
     {
         // One send produces one row per recipient group. Counting rows would exhaust a

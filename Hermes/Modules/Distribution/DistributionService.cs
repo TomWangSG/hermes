@@ -54,6 +54,16 @@ public sealed record DistributionMessage
 
     public long TotalBytes => Documents.Sum(d => d.FileSizeBytes);
 
+    /// <summary>
+    /// Which part this is when one recipient's documents were too large for one email and
+    /// were split across several. 1 of 1 for an email that was not split.
+    /// </summary>
+    public int Part { get; init; } = 1;
+
+    public int PartCount { get; init; } = 1;
+
+    public bool IsPartOfSplit => PartCount > 1;
+
     private IReadOnlyList<ChecklistRecipient> ByType(string type) =>
         Recipients
             .Where(r => string.Equals(r.RecipientType, type, StringComparison.OrdinalIgnoreCase))
@@ -76,6 +86,17 @@ public sealed record DistributionPlan
 
     /// <summary>Large enough to be worth a confirmation, but not refused.</summary>
     public bool IsOversizedWarning { get; init; }
+
+    /// <summary>
+    /// Set when the plan is blocked only because an email is over the size ceiling and
+    /// splitting would fix it: how many emails the packet would go as, in all, once split.
+    /// </summary>
+    public int? SplitInto { get; init; }
+
+    public bool CanSplit => SplitInto is not null;
+
+    /// <summary>The plan was split because an email would otherwise have been too large.</summary>
+    public bool IsSplit { get; init; }
 }
 
 public sealed record DistributionResult(
@@ -86,13 +107,18 @@ public sealed record DistributionResult(
 public interface IDistributionService
 {
     /// <summary>Works out what would be sent, without sending or writing anything.</summary>
-    Task<DistributionPlan> PlanAsync(int packetId, CancellationToken ct = default);
+    /// <param name="splitOversized">
+    /// Split any email over the size ceiling across as few emails as fit, rather than
+    /// refusing it. Off by default: more emails to the customer is the technician's choice.
+    /// </param>
+    Task<DistributionPlan> PlanAsync(int packetId, bool splitOversized = false, CancellationToken ct = default);
 
     /// <summary>
     /// Sends the packet. Every message is recorded in EmailSend whether it succeeds or
     /// fails, so the history panel shows attempts rather than only successes.
     /// </summary>
-    Task<DistributionResult> SendAsync(int packetId, string user, CancellationToken ct = default);
+    Task<DistributionResult> SendAsync(
+        int packetId, string user, bool splitOversized = false, CancellationToken ct = default);
 
     /// <summary>
     /// Every message ever sent for this packet, newest batch first, with the recipients
@@ -156,6 +182,45 @@ public sealed class DistributionService(
             Documents = Items.SelectMany(i => i.Supplied).ToList(),
             DocumentCodes = Items.Select(i => i.Code).ToList()
         };
+
+        /// <summary>
+        /// This message, or - when it is over <paramref name="ceiling"/> - the fewest
+        /// messages to the same recipients that each fit. Every file must fit on its own.
+        /// </summary>
+        public IEnumerable<DistributionMessage> ToMessages(long ceiling)
+        {
+            DistributionMessage whole = ToMessage();
+
+            if (whole.TotalBytes <= ceiling)
+            {
+                return [whole];
+            }
+
+            // Kept in the packet's own order within and across parts, so part 1 carries
+            // the first documents on the checklist rather than whichever were largest.
+            List<ShipmentDocument> order = whole.Documents.ToList();
+
+            List<HashSet<ShipmentDocument>> parts = AttachmentPacker
+                .Pack(whole.Documents, d => d.FileSizeBytes, ceiling)
+                .Select(p => new HashSet<ShipmentDocument>(p, ReferenceEqualityComparer.Instance))
+                .OrderBy(p => p.Min(d => order.IndexOf(d)))
+                .ToList();
+
+            return parts.Select((part, index) => new DistributionMessage
+            {
+                Recipients = whole.Recipients,
+                Documents = order.Where(part.Contains).ToList(),
+
+                // A document type whose files landed in two parts is named in both, so
+                // each email's subject says what it actually carries.
+                DocumentCodes = Items
+                    .Where(i => i.Supplied.Any(part.Contains))
+                    .Select(i => i.Code)
+                    .ToList(),
+                Part = index + 1,
+                PartCount = parts.Count
+            });
+        }
     }
 
     /// <summary>
@@ -228,7 +293,8 @@ public sealed class DistributionService(
             .ConfigureAwait(false);
     }
 
-    public async Task<DistributionPlan> PlanAsync(int packetId, CancellationToken ct = default)
+    public async Task<DistributionPlan> PlanAsync(
+        int packetId, bool splitOversized = false, CancellationToken ct = default)
     {
         await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
@@ -437,22 +503,65 @@ public sealed class DistributionService(
         }
 
         List<DistributionMessage> messages = addressed.Select(c => c.ToMessage()).ToList();
+        long ceiling = _options.MaxAttachmentBytes;
 
         // The ceiling applies per message, because each message is a separate mail. A
         // packet whose total exceeds the limit is still sendable if no single message does.
-        DistributionMessage? tooLarge = messages.FirstOrDefault(m => m.TotalBytes > _options.MaxAttachmentBytes);
+        DistributionMessage? tooLarge = messages.FirstOrDefault(m => m.TotalBytes > ceiling);
 
         if (tooLarge is not null)
         {
+            // A file over the ceiling by itself cannot be helped by splitting - every email
+            // it could go in is too large. Only replacing it fixes that, so say so rather
+            // than offering a split that cannot work.
+            ShipmentDocument? tooLargeAlone = tooLarge.Documents
+                .Where(d => d.FileSizeBytes > ceiling)
+                .MaxBy(d => d.FileSizeBytes);
+
+            if (tooLargeAlone is not null)
+            {
+                return new DistributionPlan
+                {
+                    Messages = messages,
+                    UnroutedDocumentCodes = unrouted,
+                    Blocked =
+                        $"{tooLargeAlone.OriginalFileName} is {MegaBytes(tooLargeAlone.FileSizeBytes)} MB "
+                        + $"on its own, over the {MegaBytes(ceiling)} MB that one email can carry, so "
+                        + "it cannot be sent even split across several emails. Replace it with a "
+                        + "smaller copy, and the send button will return."
+                };
+            }
+
+            List<DistributionMessage> split = addressed.SelectMany(c => c.ToMessages(ceiling)).ToList();
+
+            if (!splitOversized)
+            {
+                // Names the files, largest first, because those are what the technician
+                // can act on if they would rather not send several emails.
+                string largest = string.Join(", ", tooLarge.Documents
+                    .OrderByDescending(d => d.FileSizeBytes)
+                    .Take(3)
+                    .Select(d => $"{d.OriginalFileName} ({MegaBytes(d.FileSizeBytes)} MB)"));
+
+                return new DistributionPlan
+                {
+                    Messages = messages,
+                    UnroutedDocumentCodes = unrouted,
+                    SplitInto = split.Count,
+                    Blocked =
+                        $"The email to {string.Join(", ", tooLarge.To.Select(r => r.Email))} would carry "
+                        + $"{MegaBytes(tooLarge.TotalBytes)} MB of attachments, over the "
+                        + $"{MegaBytes(ceiling)} MB that one email can carry. Split it into "
+                        + $"separate emails, or replace the largest files with smaller copies: {largest}."
+                };
+            }
+
             return new DistributionPlan
             {
-                Messages = messages,
+                Messages = split,
                 UnroutedDocumentCodes = unrouted,
-                Blocked =
-                    $"The attachments for {string.Join(", ", tooLarge.DocumentCodes)} come to "
-                    + $"{tooLarge.TotalBytes / 1024 / 1024} MB, over the "
-                    + $"{_options.MaxAttachmentBytes / 1024 / 1024} MB limit. Split the shipment or "
-                    + "reduce the file sizes."
+                IsSplit = true,
+                IsOversizedWarning = split.Any(m => m.TotalBytes > _options.WarnAttachmentBytes)
             };
         }
 
@@ -463,6 +572,8 @@ public sealed class DistributionService(
             IsOversizedWarning = messages.Any(m => m.TotalBytes > _options.WarnAttachmentBytes)
         };
 
+        static string MegaBytes(long bytes) => $"{bytes / 1024.0 / 1024.0:0.#}";
+
         static DistributionPlan Blocked(string reason) => new()
         {
             Messages = [],
@@ -471,9 +582,13 @@ public sealed class DistributionService(
         };
     }
 
-    public async Task<DistributionResult> SendAsync(int packetId, string user, CancellationToken ct = default)
+    public async Task<DistributionResult> SendAsync(
+        int packetId, string user, bool splitOversized = false, CancellationToken ct = default)
     {
-        DistributionPlan plan = await PlanAsync(packetId, ct).ConfigureAwait(false);
+        // Re-planned rather than taken from the screen, so what goes out is what is on
+        // disk now. The split choice is passed through for the same reason: the parts are
+        // recomputed, not trusted from a plan the technician looked at a minute ago.
+        DistributionPlan plan = await PlanAsync(packetId, splitOversized, ct).ConfigureAwait(false);
 
         await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
@@ -739,9 +854,23 @@ public sealed class DistributionService(
 
         // The document codes are in the subject because a recipient configured for one
         // document would otherwise see several near-identical mails for one shipment.
+        // The part number goes last so a mail client sorting by subject keeps the parts
+        // together and in order.
+        string part = message.IsPartOfSplit ? $" - part {message.Part} of {message.PartCount}" : "";
+
         return $"Indium Corporation shipping documents - {reference} "
-             + $"({string.Join(", ", message.DocumentCodes)})";
+             + $"({string.Join(", ", message.DocumentCodes)}){part}";
     }
+
+    /// <summary>
+    /// Said in the body as well as the subject, so a recipient who opens one part knows
+    /// to look for the rest.
+    /// </summary>
+    private static string? PartSentence(DistributionMessage message) =>
+        message.IsPartOfSplit
+            ? $"This is email {message.Part} of {message.PartCount}. The documents were too "
+              + "large for a single email, so they have been sent across several."
+            : null;
 
     /// <summary>
     /// The opening line, shared so the plain and HTML bodies cannot drift apart.
@@ -771,6 +900,13 @@ public sealed class DistributionService(
 
         body.AppendLine(LeadSentence(packet));
         body.AppendLine();
+
+        if (PartSentence(message) is string partSentence)
+        {
+            body.AppendLine(partSentence);
+            body.AppendLine();
+        }
+
         body.AppendLine($"Customer PO:  {packet.CustPoSnapshot ?? "(none)"}");
         body.AppendLine($"Order number: {packet.OrderNumber}");
         body.AppendLine($"Ship date:    {packet.ShipDate:dd MMM yyyy}");
@@ -799,6 +935,12 @@ public sealed class DistributionService(
         }
 
         body.Append("<p>").Append(Escape(LeadSentence(packet))).Append("</p>");
+
+        if (PartSentence(message) is string partSentence)
+        {
+            body.Append("<p><strong>").Append(Escape(partSentence)).Append("</strong></p>");
+        }
+
         body.Append("<table cellpadding=\"4\" cellspacing=\"0\">");
         body.Append("<tr><td><strong>Customer PO</strong></td><td>")
             .Append(Escape(packet.CustPoSnapshot ?? "(none)")).Append("</td></tr>");
