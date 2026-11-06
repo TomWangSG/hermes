@@ -39,6 +39,19 @@ public sealed class AttachmentPackerTests
     }
 
     [TestMethod]
+    public void AsksForEachSizeExactlyOnce()
+    {
+        // The size function is the caller's. Today it reads a property, but nothing stops
+        // a later caller passing something that hits the disk.
+        long[] sizes = [12, 12, 9, 9, 9, 9];
+        int calls = 0;
+
+        AttachmentPacker.Pack(sizes, s => { calls++; return s; }, 30);
+
+        Assert.AreEqual(sizes.Length, calls);
+    }
+
+    [TestMethod]
     public void AnEmptyListPacksToNothing()
     {
         Assert.AreEqual(0, AttachmentPacker.Pack(Array.Empty<long>(), s => s, 30).Count);

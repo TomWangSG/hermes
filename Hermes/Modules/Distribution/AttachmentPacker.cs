@@ -38,20 +38,28 @@ public static class AttachmentPacker
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(size);
 
-        if (items.Any(i => size(i) > capacity))
-        {
-            throw new ArgumentException("An item is larger than the capacity on its own.", nameof(items));
-        }
-
         if (items.Count == 0)
         {
             return [];
         }
 
+        // Each size read exactly once, so a caller's size function is never asked twice
+        // for the same item, however it is implemented.
+        //
         // Largest first: the big files are the hard ones to place, and placing them early
         // is what lets the search rule out a dead end quickly.
-        List<T> sorted = items.OrderByDescending(size).ToList();
-        long[] sizes = sorted.Select(size).ToArray();
+        var measured = items
+            .Select(item => (Item: item, Size: size(item)))
+            .OrderByDescending(m => m.Size)
+            .ToList();
+
+        if (measured[0].Size > capacity)
+        {
+            throw new ArgumentException("An item is larger than the capacity on its own.", nameof(items));
+        }
+
+        List<T> sorted = measured.Select(m => m.Item).ToList();
+        long[] sizes = measured.Select(m => m.Size).ToArray();
 
         List<List<T>> greedy = FirstFitDecreasing(sorted, sizes, capacity);
 
