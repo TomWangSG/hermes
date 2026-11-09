@@ -14,9 +14,23 @@ public sealed class DistributionOptions
     /// <summary>Show the technician a warning above this, but still allow the send.</summary>
     public long WarnAttachmentBytes { get; set; } = 15_728_640;
 
-    /// <summary>Refuse outright above this - the relay would bounce it anyway.</summary>
-    [Range(1024, 1_073_741_824)]
-    public long MaxAttachmentBytes { get; set; } = 31_457_280;
+    /// <summary>
+    /// The most file bytes one email can carry. Refuse, or offer to split, above this.
+    /// </summary>
+    /// <remarks>
+    /// EmailAPI runs in-process under IIS with the default request limit of 30,000,000
+    /// bytes, and answers 413 to anything larger. Attachments travel base64-encoded in a
+    /// JSON body, so every 3 bytes of file cost 4 on the wire: 21 MB of files is 28 MB of
+    /// request, leaving room for the body and the JSON around it. A ceiling counted in
+    /// raw bytes at 30 MB let through emails that were 40 MB by the time they were sent.
+    /// The upper bound is that arithmetic, so configuration cannot raise it past what
+    /// EmailAPI will accept; raising it means raising EmailAPI's limit first.
+    /// </remarks>
+    [Range(1024, MaxAcceptedByEmailApi)]
+    public long MaxAttachmentBytes { get; set; } = MaxAcceptedByEmailApi;
+
+    /// <summary>21 MB: base64 of this is 29,360,128 bytes, under EmailAPI's 30,000,000.</summary>
+    public const long MaxAcceptedByEmailApi = 22_020_096;
 
     public int MaxSendAttempts { get; set; } = 3;
 }

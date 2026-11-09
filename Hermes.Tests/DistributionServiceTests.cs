@@ -145,6 +145,41 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public void Options_CeilingFitsInOneEmailApiRequestOnceEncoded()
+    {
+        // EmailAPI answers 413 above 30,000,000 bytes of request, and the files go in it
+        // base64-encoded. A ceiling of 30 MB of files let through a 40 MB request; this
+        // pins the arithmetic so the default cannot drift back over.
+        const long emailApiLimit = 30_000_000;
+        const long bodyAndJsonAllowance = 500_000;
+
+        long encoded = 4 * ((DistributionOptions.MaxAcceptedByEmailApi + 2) / 3);
+        Assert.IsTrue(encoded + bodyAndJsonAllowance <= emailApiLimit,
+            $"{encoded:N0} bytes encoded leaves too little room under {emailApiLimit:N0}.");
+        Assert.AreEqual(DistributionOptions.MaxAcceptedByEmailApi, new DistributionOptions().MaxAttachmentBytes);
+
+        var tooHigh = new DistributionOptions { MaxAttachmentBytes = 31_457_280 };
+        Assert.IsFalse(
+            System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                tooHigh, new(tooHigh), null, validateAllProperties: true),
+            "A configured ceiling above what EmailAPI accepts must be refused.");
+    }
+
+    [TestMethod]
+    public void Options_UploadLimitIsNoLargerThanOneEmailCanCarry()
+    {
+        // A file over the email ceiling cannot be sent even split, so it must be refused
+        // at upload rather than accepted and stranded on the packet.
+        Assert.AreEqual(DistributionOptions.MaxAcceptedByEmailApi, new DocumentStoreOptions().MaxFileBytes);
+
+        var tooHigh = new DocumentStoreOptions { Root = "x", MaxFileBytes = 26_214_400 };
+        Assert.IsFalse(
+            System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                tooHigh, new(tooHigh), null, validateAllProperties: true),
+            "An upload limit above what one email can carry must be refused.");
+    }
+
+    [TestMethod]
     public async Task Plan_AppliesTheSizeCeilingPerMessageNotPerPacket()
     {
         // Each message is a separate mail, so a packet whose total exceeds the ceiling
@@ -1044,7 +1079,7 @@ public sealed class DistributionServiceTests
         public HermesContext Context() => Factory.CreateDbContext();
 
         public static async Task<Fixture> CreateAsync(
-            long maxAttachmentBytes = 31_457_280,
+            long maxAttachmentBytes = DistributionOptions.MaxAcceptedByEmailApi,
             int maxSendAttempts = 3,
             bool sendSucceeds = true,
             bool fileOnDisk = true,

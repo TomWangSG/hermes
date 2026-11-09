@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
+using Hermes.Modules.Distribution;
 using Microsoft.Extensions.Options;
 
 namespace Hermes.Modules.Storage;
@@ -28,8 +29,14 @@ public sealed class DocumentStoreOptions
     [Required(AllowEmptyStrings = false)]
     public string Root { get; set; } = default!;
 
-    [Range(1024, 1_073_741_824)]
-    public long MaxFileBytes { get; set; } = 26_214_400;
+    /// <summary>The largest file an upload or a Piyovi pull accepts.</summary>
+    /// <remarks>
+    /// Capped at what one email can carry. A larger file would upload and then sit on the
+    /// packet unsendable, even split, so it is refused here where it can be replaced
+    /// straight away rather than discovered at the send button.
+    /// </remarks>
+    [Range(1024, DistributionOptions.MaxAcceptedByEmailApi)]
+    public long MaxFileBytes { get; set; } = DistributionOptions.MaxAcceptedByEmailApi;
 
     /// <summary>
     /// The file types the catalogue screen offers when restricting a document type.
