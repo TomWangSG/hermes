@@ -60,7 +60,7 @@
                     <ItemTemplate Context="number">@CustomerLabel(number)</ItemTemplate>
                 </MudAutocomplete>
             </MudItem>
-            <MudItem xs="12" sm="6" md="2">
+            <MudItem xs="12" sm="6" md="3">
                 @* CoerceValue="true" is what KEEPS THIS FIELD OPEN. Do not set it false.
                    MudBlazor: "Sets the Value property even if no match is found. Defaults
                    to false. When true, the user input will be applied to the Value
@@ -77,11 +77,11 @@
                                  CoerceValue="true" ResetValueOnEmptyText="true"
                                  MinCharacters="0" Dense="true" />
             </MudItem>
-            <MudItem xs="12" sm="6" md="3">
+            <MudItem xs="12" sm="6" md="2">
                 <MudDatePicker @bind-Date="shipDateFrom" Label="Ship date from"
                                Variant="Variant.Outlined" Clearable="true" />
             </MudItem>
-            <MudItem xs="12" sm="6" md="3">
+            <MudItem xs="12" sm="6" md="2">
                 <MudDatePicker @bind-Date="shipDateTo" Label="Ship date to"
                                Variant="Variant.Outlined" Clearable="true" />
             </MudItem>
