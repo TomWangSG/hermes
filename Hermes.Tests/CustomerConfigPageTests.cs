@@ -100,14 +100,17 @@ public sealed class CustomerConfigPageTests : BunitContext
     }
 
     [TestMethod]
-    public void AdminPage_IsRestrictedToTheAdminPolicy()
+    public void AdminPage_IsRestrictedToTheCustomerServicePolicy()
     {
+        // CustomerService, not Admin: Customer Service maintains customer requirements
+        // here. Every other tab is gated on Admin inside the page - see
+        // AdminPageAuthorizationTests.
         AuthorizeAttribute attribute = typeof(Admin)
             .GetCustomAttributes(typeof(AuthorizeAttribute), inherit: false)
             .Cast<AuthorizeAttribute>()
             .Single();
 
-        Assert.AreEqual("Admin", attribute.Policy);
+        Assert.AreEqual("CustomerService", attribute.Policy);
     }
 
     [TestMethod]

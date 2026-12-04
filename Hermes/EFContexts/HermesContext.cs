@@ -7,8 +7,8 @@ namespace Hermes.EFContexts;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Mapped to tables created by <c>SQL\v1.0\Hermes - Create Tables.sql</c>. The schema is
-/// owned by those scripts, so this context must follow the DDL and there are no
+/// Mapped to tables created by <c>SQL\Hermes - 1 - App Database.sql</c>. The schema is
+/// owned by that script, so this context must follow the DDL and there are no
 /// migrations. If the two ever disagree, the script wins.
 /// </para>
 /// <para>
@@ -32,6 +32,10 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
     public DbSet<PacketRequirementWaiver> PacketRequirementWaivers => Set<PacketRequirementWaiver>();
     public DbSet<ShipCarrier> ShipCarriers => Set<ShipCarrier>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+    public DbSet<UsageEvent> UsageEvents => Set<UsageEvent>();
+    public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<ImportBatchChange> ImportBatchChanges => Set<ImportBatchChange>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -45,6 +49,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.Property(e => e.TypicalSource).HasMaxLength(50);
             entity.Property(e => e.AcquisitionMethod).HasMaxLength(30);
             entity.Property(e => e.AllowedExtensions).HasMaxLength(200);
+            entity.Property(e => e.PiyoviDocumentTypes).HasMaxLength(200);
             entity.Property(e => e.CreatedBy).HasMaxLength(100).IsRequired();
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
             entity.HasIndex(e => e.Code).IsUnique();
@@ -252,6 +257,55 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
+        // Created by SQL\Hermes - 1 - App Database.sql, section 5a. No foreign keys: a visit is not
+        // about any one shipment, and the table must keep working if one is ever removed.
+        modelBuilder.Entity<UsageEvent>(entity =>
+        {
+            entity.ToTable("UsageEvent");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.UserName).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.EventType).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.Name).HasMaxLength(200).IsRequired();
+            entity.HasIndex(e => e.OccurredOn);
+        });
+
+        // Created by SQL\Hermes - 1 - App Database.sql, section 5a.
+        modelBuilder.Entity<ImportBatch>(entity =>
+        {
+            entity.ToTable("ImportBatch");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.FileName).HasMaxLength(260);
+            entity.Property(e => e.ImportedBy).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.UndoneBy).HasMaxLength(100);
+            entity.HasIndex(e => e.ImportedOn);
+
+            entity.HasMany(e => e.Changes)
+                  .WithOne()
+                  .HasForeignKey(e => e.ImportBatchId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ImportBatchChange>(entity =>
+        {
+            entity.ToTable("ImportBatchChange");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Change).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.PreviousRecipientType).HasMaxLength(10);
+            entity.Property(e => e.PreviousContactName).HasMaxLength(150);
+
+            // Navigations rather than bare ids: a created row has no id until it is
+            // saved, and this lets the row and its journal entry go in one SaveChanges.
+            entity.HasOne(e => e.Requirement)
+                  .WithMany()
+                  .HasForeignKey(e => e.RequirementId)
+                  .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(e => e.Contact)
+                  .WithMany()
+                  .HasForeignKey(e => e.ContactId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<ShipCarrier>(entity =>
         {
             entity.ToTable("ShipCarrier");
@@ -264,6 +318,18 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.Property(e => e.CarrierCode).HasMaxLength(10);
             entity.Property(e => e.CreatedBy).HasMaxLength(100).IsRequired();
             entity.Property(e => e.ModifiedBy).HasMaxLength(100);
+        });
+
+        modelBuilder.Entity<AppSetting>(entity =>
+        {
+            entity.ToTable("AppSetting");
+
+            // Keyed on the key, like ShipCarrier on its code: the name IS the identity and
+            // there is no second one worth inventing.
+            entity.HasKey(e => e.SettingKey);
+            entity.Property(e => e.SettingKey).HasMaxLength(100);
+            entity.Property(e => e.SettingValue).HasMaxLength(400);
+            entity.Property(e => e.ModifiedBy).HasMaxLength(100).IsRequired();
         });
 
         modelBuilder.Entity<PacketRequirementWaiver>(entity =>

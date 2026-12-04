@@ -35,7 +35,7 @@
 
 .NOTES
     Run elevated, on the application server. The IIS application pool identity is
-    set separately - see SQL\v1.0\README.md.
+    set separately - see Hermes\SQL\README.md.
 #>
 [CmdletBinding()]
 param(
@@ -189,5 +189,5 @@ Write-Host '  - Set the Hermes IIS application pool identity to this account.'
 Write-Host '  - Add the account to the LOCAL ADMINISTRATORS group on this server, which the'
 Write-Host '    d$ administrative share requires. Without it, uploads fail with access denied.'
 Write-Host '  - Install Hermes.Sync with: sc.exe create Hermes.Sync obj= "HQ_Security\svc_hermes" password= "..."'
-Write-Host '  - Run the SQL scripts in Hermes\SQL\v1.0 and v1.1.'
+Write-Host '  - Run the two SQL scripts in Hermes\SQL (see its README).'
 Write-Host '  - Confirm the document share is included in the nightly backup (open question 4.3).'

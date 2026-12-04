@@ -1,6 +1,6 @@
 @page "/admin"
 @page "/admin/customer-config"
-@attribute [Authorize(Policy = "Admin")]
+@attribute [Authorize(Policy = "CustomerService")]
 
 <PageTitle>Admin — Hermes</PageTitle>
 
@@ -10,6 +10,10 @@
 
     The second route keeps the earlier /admin/customer-config link working rather than
     breaking a URL someone may already have open.
+
+    The page is open to Customer Service for the Customer Requirements tab alone - they
+    own what each customer needs and who receives it. Every other tab is Admin only. The
+    CustomerService policy includes Hermes_Admin, so administrators still reach the page.
 *@
 
 <MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-6">
@@ -21,18 +25,41 @@
             <CustomerRequirementsAdmin @ref="requirements" />
         </MudTabPanel>
 
-        @* Bulk load sits beside the per-customer screen rather than inside it: it is a
+        @* Everything below is Admin only. One AuthorizeView rather than one per tab, so
+           the tabs keep their order and a fourth admin tab cannot be added outside it
+           by accident. Bulk Import stays here although it writes customer requirements:
+           a file loads many customers at once, which is an administrator's job.
+
+           Bulk load sits beside the per-customer screen rather than inside it: it is a
            different job, done occasionally and in bulk, and mixing a file upload into a
            screen full of checkboxes invited applying one while editing the other. *@
-        <MudTabPanel Text="Bulk Import" Icon="@Icons.Material.Filled.UploadFile">
-            <RequirementImport Changed="@OnImported" />
-        </MudTabPanel>
+        <AuthorizeView Policy="Admin">
+            <MudTabPanel Text="Bulk Import" Icon="@Icons.Material.Filled.UploadFile">
+                <RequirementImport Changed="@OnImported" />
+            </MudTabPanel>
 
-        @* Last, because it is the least-used of the three and the most consequential:
-           the codes here are what the other two tabs and every import file refer to. *@
-        <MudTabPanel Text="Document Catalogue" Icon="@Icons.Material.Filled.LibraryBooks">
-            <DocumentCatalogAdmin />
-        </MudTabPanel>
+            @* Last of the three configuration tabs, because it is the least-used and the most
+               consequential: the codes here are what the other two tabs and every import file
+               refer to. *@
+            <MudTabPanel Text="Document Catalogue" Icon="@Icons.Material.Filled.LibraryBooks">
+                <DocumentCatalogAdmin />
+            </MudTabPanel>
+
+            @* Separate from the three above: those configure what Hermes does for customers,
+               this configures the environment itself. On Staging and Production the tab
+               explains that there is nothing to set rather than offering a control that would
+               be ignored; on Testing an address here is required before anything sends. *@
+            <MudTabPanel Text="Test Email" Icon="@Icons.Material.Filled.Science">
+                <TestEmailAdmin />
+            </MudTabPanel>
+
+            @* Reporting rather than configuration, so it comes last. Admin only, as in
+               Garments: it reports how colleagues use Hermes, which is for the people who
+               run it rather than everyone who works in it. *@
+            <MudTabPanel Text="Metrics" Icon="@Icons.Material.Filled.Insights">
+                <MetricsAdmin />
+            </MudTabPanel>
+        </AuthorizeView>
     </MudTabs>
 
 </MudContainer>

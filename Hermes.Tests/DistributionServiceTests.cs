@@ -145,6 +145,41 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public void Options_CeilingFitsInOneEmailApiRequestOnceEncoded()
+    {
+        // EmailAPI answers 413 above 30,000,000 bytes of request, and the files go in it
+        // base64-encoded. A ceiling of 30 MB of files let through a 40 MB request; this
+        // pins the arithmetic so the default cannot drift back over.
+        const long emailApiLimit = 30_000_000;
+        const long bodyAndJsonAllowance = 500_000;
+
+        long encoded = 4 * ((DistributionOptions.MaxAcceptedByEmailApi + 2) / 3);
+        Assert.IsTrue(encoded + bodyAndJsonAllowance <= emailApiLimit,
+            $"{encoded:N0} bytes encoded leaves too little room under {emailApiLimit:N0}.");
+        Assert.AreEqual(DistributionOptions.MaxAcceptedByEmailApi, new DistributionOptions().MaxAttachmentBytes);
+
+        var tooHigh = new DistributionOptions { MaxAttachmentBytes = 31_457_280 };
+        Assert.IsFalse(
+            System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                tooHigh, new(tooHigh), null, validateAllProperties: true),
+            "A configured ceiling above what EmailAPI accepts must be refused.");
+    }
+
+    [TestMethod]
+    public void Options_UploadLimitIsNoLargerThanOneEmailCanCarry()
+    {
+        // A file over the email ceiling cannot be sent even split, so it must be refused
+        // at upload rather than accepted and stranded on the packet.
+        Assert.AreEqual(DistributionOptions.MaxAcceptedByEmailApi, new DocumentStoreOptions().MaxFileBytes);
+
+        var tooHigh = new DocumentStoreOptions { Root = "x", MaxFileBytes = 26_214_400 };
+        Assert.IsFalse(
+            System.ComponentModel.DataAnnotations.Validator.TryValidateObject(
+                tooHigh, new(tooHigh), null, validateAllProperties: true),
+            "An upload limit above what one email can carry must be refused.");
+    }
+
+    [TestMethod]
     public async Task Plan_AppliesTheSizeCeilingPerMessageNotPerPacket()
     {
         // Each message is a separate mail, so a packet whose total exceeds the ceiling
@@ -167,6 +202,172 @@ public sealed class DistributionServiceTests
 
         Assert.AreEqual(4000, plan.TotalBytes, "The packet total is over the ceiling...");
         Assert.IsTrue(plan.CanSend, "...but no single message is, so it must still send.");
+    }
+
+    [TestMethod]
+    public async Task Plan_SizeBlockNamesTheRecipientAndTheLargestFiles()
+    {
+        // The block replaces the send button, so it has to tell the technician what to
+        // change - which files, and whose email they are on.
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 3 * 1024 * 1024);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(slip);
+        f.AddRequirement(coa);
+        f.AddContact(slip, "ap@example.com");
+        f.AddContact(coa, "ap@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf", sizeBytes: 512 * 1024);
+        f.AddDocument(coa, "scan.pdf", sizeBytes: 3 * 1024 * 1024);
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend);
+        StringAssert.Contains(plan.Blocked, "ap@example.com");
+        StringAssert.Contains(plan.Blocked, "3.5 MB");
+        StringAssert.Contains(plan.Blocked, "smaller copies: scan.pdf (3 MB), slip.pdf (0.5 MB)");
+    }
+
+    // ------------------------------------------------------------------ splitting
+
+    /// <summary>
+    /// Three documents for one recipient, 14 KB in all under a 10 KB ceiling: too large
+    /// for one email, but no file too large on its own.
+    /// </summary>
+    private static async Task<Fixture> OversizedButSplittableAsync()
+    {
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 10_000);
+
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType invoice = f.AddType("COMMINV", "Commercial Invoice", 20);
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 30);
+
+        foreach (DocumentType type in new[] { slip, invoice, coa })
+        {
+            f.AddRequirement(type);
+            f.AddContact(type, "ap@example.com");
+        }
+
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "slip.pdf", sizeBytes: 6_000);
+        f.AddDocument(invoice, "invoice.pdf", sizeBytes: 4_000);
+        f.AddDocument(coa, "coa.pdf", sizeBytes: 4_000);
+        await f.SaveAsync();
+
+        return f;
+    }
+
+    [TestMethod]
+    public async Task Plan_OffersASplitWhenOnlyTheTotalIsTooLarge()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend, "Splitting is the technician's choice, never automatic.");
+        Assert.IsTrue(plan.CanSplit);
+        Assert.AreEqual(2, plan.SplitInto);
+    }
+
+    [TestMethod]
+    public async Task Plan_SplitsIntoTheFewestEmailsEachUnderTheCeiling()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId, splitOversized: true);
+
+        Assert.IsTrue(plan.CanSend);
+        Assert.IsTrue(plan.IsSplit);
+        Assert.AreEqual(2, plan.Messages.Count);
+        Assert.IsTrue(plan.Messages.All(m => m.TotalBytes <= 10_000));
+
+        CollectionAssert.AreEquivalent(
+            new[] { "slip.pdf", "invoice.pdf", "coa.pdf" },
+            plan.Messages.SelectMany(m => m.Documents).Select(d => d.OriginalFileName).ToArray(),
+            "Every file goes exactly once.");
+
+        Assert.IsTrue(plan.Messages.All(m => m.Recipients.Single().Email == "ap@example.com"),
+            "Splitting changes how many emails, never who receives them.");
+
+        CollectionAssert.AreEqual(new[] { 1, 2 }, plan.Messages.Select(m => m.Part).ToArray());
+        Assert.IsTrue(plan.Messages.All(m => m.PartCount == 2));
+
+        // Part 1 carries the first document on the checklist, so the parts read in order.
+        Assert.AreEqual("slip.pdf", plan.Messages[0].Documents[0].OriginalFileName);
+    }
+
+    [TestMethod]
+    public async Task Plan_DoesNotOfferASplitWhenOneFileIsTooLargeOnItsOwn()
+    {
+        // No split can help: every email that file could go in is over the ceiling.
+        Fixture f = await Fixture.CreateAsync(maxAttachmentBytes: 10_000);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        f.AddContact(slip, "ap@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(slip, "huge-scan.pdf", sizeBytes: 12_000);
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId, splitOversized: true);
+
+        Assert.IsFalse(plan.CanSend);
+        Assert.IsFalse(plan.CanSplit);
+        StringAssert.Contains(plan.Blocked, "huge-scan.pdf");
+        StringAssert.Contains(plan.Blocked, "on its own");
+    }
+
+    [TestMethod]
+    public async Task Send_WithoutSplittingStillRefusesAnOversizedPacket()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        Assert.AreEqual(0, f.Sent.Count);
+    }
+
+    [TestMethod]
+    public async Task Send_SplitSendsEachPartNumberedInOneBatch()
+    {
+        Fixture f = await OversizedButSplittableAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester", splitOversized: true);
+
+        Assert.IsTrue(result.Ok);
+        Assert.AreEqual(2, f.Sent.Count);
+        StringAssert.EndsWith(f.Sent[0].Subject, "- part 1 of 2");
+        StringAssert.EndsWith(f.Sent[1].Subject, "- part 2 of 2");
+
+        // In the body too, so a recipient who opens one part knows to look for the rest.
+        StringAssert.Contains(f.Sent[0].PlainTextBody, "This is email 1 of 2.");
+        StringAssert.Contains(f.Sent[1].HtmlBody, "This is email 2 of 2.");
+
+        // One send, however many emails: the retry limit counts batches.
+        await using HermesContext check = f.Context();
+        Assert.AreEqual(1, await check.EmailSends.Select(s => s.SendBatch).Distinct().CountAsync());
+    }
+
+    [TestMethod]
+    public async Task Send_AnEmailThatWasNotSplitCarriesNoPartNumber()
+    {
+        Fixture f = await Fixture.CreateAsync();
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(slip);
+        f.AddContact(slip, "ap@example.com");
+        await f.SaveAsync();
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        await f.Service.SendAsync(PacketId, "tester", splitOversized: true);
+
+        Assert.IsFalse(f.Sent.Single().Subject.Contains("part"));
+        Assert.IsFalse(f.Sent.Single().PlainTextBody.Contains("This is email"));
     }
 
     [TestMethod]
@@ -301,6 +502,109 @@ public sealed class DistributionServiceTests
             "quality@example.com",
             (await check.EmailRecipients.SingleAsync()).EmailAddress,
             "The history records who the documents were MEANT for.");
+    }
+
+    // ---------------------------------------------------------- the stored override
+    //
+    // The redirect address can be changed from the Admin screen, which writes an
+    // AppSetting. These cover the precedence between that and configuration, and that the
+    // environment still has the final say over both.
+
+    [TestMethod]
+    public async Task TheStoredAddressBeatsTheConfiguredOne()
+    {
+        // The point of the Admin screen: a tester points mail at themselves without a
+        // deployment and without editing appsettings.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "configured@indium.com", environment: "Development");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        Assert.AreEqual("tester@indium.com", await f.Service.RedirectingToAsync());
+    }
+
+    [TestMethod]
+    public async Task ClearingTheStoredAddressFallsBackToConfiguration()
+    {
+        // Clearing the field must restore the configured default, not switch redirection
+        // off - otherwise emptying a box on an Admin screen starts mailing real customers.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: "configured@indium.com", environment: "Development");
+
+        AppSettingService settings = new(f.Factory, NullLogger<AppSettingService>.Instance);
+
+        await settings.SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+        await settings.SetAsync(AppSettingKey.EmailRedirectAllTo, null, "austin");
+
+        Assert.AreEqual("configured@indium.com", await f.Service.RedirectingToAsync());
+    }
+
+    [TestMethod]
+    public async Task AStoredAddressIsStillIgnoredOnADeployedEnvironment()
+    {
+        // The guard lives on the send path, not on the Admin screen that sets the value.
+        // A row written any other way - a restored database, a copied environment, a hand
+        // written INSERT - must not be able to divert a customer's documents.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Production");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        Assert.IsNull(await f.Service.RedirectingToAsync(),
+            "A stored redirect reached a deployed environment.");
+    }
+
+    [TestMethod]
+    public async Task Send_OnTestingGoesToTheAddressSetOnTheAdminTab()
+    {
+        // Testing runs against pilot Syteline, whose contacts are real customers'. The
+        // address a tester enters on the Test Email tab is where everything must go.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: null, environment: "Testing");
+
+        await new AppSettingService(f.Factory, NullLogger<AppSettingService>.Instance)
+            .SetAsync(AppSettingKey.EmailRedirectAllTo, "tester@indium.com", "austin");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual("tester@indium.com", f.Sent.Single().Recipients.Single().Address);
+        Assert.AreEqual(0, f.Sent[0].Cc.Count + f.Sent[0].Bcc.Count, "Nobody else may be copied.");
+        StringAssert.Contains(f.Sent[0].Subject, "[TEST]");
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("   ")]
+    public async Task Send_OnTestingWithNoAddressIsRefusedAndMailsNobody(string? configured)
+    {
+        // Fail closed. On Development an empty redirect mails the real contacts; on
+        // Testing that would mail a customer, so the send must be refused instead.
+        //
+        // "" is what appsettings.json actually ships, so it must count as no address -
+        // ResolveRedirectAsync is what turns it into null for the guard to see.
+        Fixture f = await Fixture.CreateAsync(redirectAllTo: configured, environment: "Testing");
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        f.AddRequirement(coa);
+        f.AddContact(coa, "quality@example.com");
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        await f.SaveAsync();
+
+        DistributionResult result = await f.Service.SendAsync(PacketId, "tester");
+
+        Assert.IsFalse(result.Ok);
+        Assert.AreEqual(0, f.Sent.Count, "A customer was mailed from Testing.");
+        StringAssert.Contains(result.Error, "Test Email");
     }
 
     [TestMethod]
@@ -575,6 +879,141 @@ public sealed class DistributionServiceTests
     }
 
     [TestMethod]
+    public async Task Plan_CopiesACatchAllBlindRecipientOntoTheMessagesThatAreGoingOutAnyway()
+    {
+        // An archive mailbox configured for EVERY document is entitled to a set no
+        // addressed recipient shares, so it can never share their message and always
+        // lands in one of its own. Refusing the packet for that would make "copy the
+        // archive on everything" impossible to configure - so it is copied onto the real
+        // messages instead.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(coa);
+        f.AddRequirement(slip);
+
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(slip, "receiving@example.com");
+        f.AddContact(null, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsTrue(plan.CanSend, plan.Blocked);
+        Assert.AreEqual(2, plan.Messages.Count, "The archive must not add a message of its own.");
+
+        foreach (DistributionMessage message in plan.Messages)
+        {
+            CollectionAssert.AreEqual(new[] { "archive@example.com" },
+                message.Bcc.Select(r => r.Email).ToArray(),
+                "The archive is blind-copied on every message, not addressed.");
+            Assert.AreEqual(1, message.To.Count, "The configured To recipient is unchanged.");
+        }
+
+        CollectionAssert.AreEquivalent(
+            new[] { "quality@example.com", "receiving@example.com" },
+            plan.Messages.SelectMany(m => m.To).Select(r => r.Email).ToArray());
+    }
+
+    [TestMethod]
+    public async Task Plan_WillNotCopyABlindRecipientOntoAMessageCarryingDocumentsTheyAreNotConfiguredFor()
+    {
+        // The reason messages group by document set at all: a contact set up for the
+        // certificate must not receive the invoice. Folding a BCC recipient in must not
+        // become a way round that, so a message carrying anything beyond their
+        // entitlement is left alone and the packet blocks instead.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        f.AddRequirement(coa);
+        f.AddRequirement(slip);
+
+        // One addressed recipient receives both documents in one message.
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(slip, "quality@example.com");
+
+        // The archive is configured for the certificate only.
+        f.AddContact(coa, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        f.AddDocument(slip, "slip.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsFalse(plan.CanSend, "Copying the archive here would hand it the packing slip.");
+        StringAssert.Contains(plan.Blocked, "COA");
+        StringAssert.Contains(plan.Blocked, "archive@example.com");
+
+        // COA does have a To recipient here - quality@ - so saying everyone configured for
+        // it is CC or BCC would be false, and would send someone looking for a
+        // misconfiguration that is not there.
+        Assert.IsFalse(plan.Blocked!.Contains("nobody to address the email to"),
+            $"The reason must not claim COA has no addressed recipient: {plan.Blocked}");
+        StringAssert.Contains(plan.Blocked, "not configured to receive");
+
+        Assert.IsFalse(
+            plan.Messages.Any(m => m.Recipients.Any(r => r.Email == "archive@example.com")),
+            "The archive must not appear on a message carrying the packing slip.");
+    }
+
+    [TestMethod]
+    public async Task Plan_CopiesABlindRecipientOntoEveryMessageItFits_EvenWhereTheyOverlap()
+    {
+        // Three addressed messages, two of which both carry COA: quality@ is configured
+        // for COA alone, receiving@ for COA and the packing slip, shipping@ for the BOL.
+        // A catch-all archive fits all three, so it is copied on all three and sees COA
+        // twice.
+        //
+        // That is the intended answer, not an oversight. These recipients are copies on
+        // correspondence, so what they want is a record of the mail that actually went
+        // out - and COA genuinely went out twice, in two emails to two different people.
+        // Copying the archive onto only one of those would leave it with no record of the
+        // other, which is a worse failure for an archive than a duplicate attachment.
+        Fixture f = await Fixture.CreateAsync();
+
+        DocumentType coa = f.AddType("COA", "Certificate of Analysis", 20);
+        DocumentType slip = f.AddType("PACKSLIP", "Packing Slip", 10);
+        DocumentType bol = f.AddType("BOL", "Bill of Lading", 30);
+        f.AddRequirement(coa);
+        f.AddRequirement(slip);
+        f.AddRequirement(bol);
+
+        f.AddContact(coa, "quality@example.com");
+        f.AddContact(coa, "receiving@example.com");
+        f.AddContact(slip, "receiving@example.com");
+        f.AddContact(bol, "shipping@example.com");
+        f.AddContact(null, "archive@example.com", recipientType: RecipientType.Bcc);
+        await f.SaveAsync();
+
+        f.AddDocument(coa, "coa.pdf");
+        f.AddDocument(slip, "slip.pdf");
+        f.AddDocument(bol, "bol.pdf");
+        await f.SaveAsync();
+
+        DistributionPlan plan = await f.Service.PlanAsync(PacketId);
+
+        Assert.IsTrue(plan.CanSend, plan.Blocked);
+        Assert.AreEqual(3, plan.Messages.Count, "The archive must not add a message of its own.");
+
+        foreach (DistributionMessage message in plan.Messages)
+        {
+            Assert.AreEqual(1, message.Bcc.Count(r => r.Email == "archive@example.com"),
+                "The archive is on each message exactly once, never twice on one.");
+        }
+
+        Assert.AreEqual(2, plan.Messages.Count(m => m.DocumentCodes.Contains("COA")),
+            "COA really is sent twice, which is why the archive is copied on both.");
+    }
+
+    [TestMethod]
     public async Task Plan_TreatsAnAddressConfiguredTwiceAsTheMoreVisibleOfTheTwo()
     {
         // Someone listed as both To and BCC is expected to be seen. Demoting them to
@@ -640,7 +1079,7 @@ public sealed class DistributionServiceTests
         public HermesContext Context() => Factory.CreateDbContext();
 
         public static async Task<Fixture> CreateAsync(
-            long maxAttachmentBytes = 31_457_280,
+            long maxAttachmentBytes = DistributionOptions.MaxAcceptedByEmailApi,
             int maxSendAttempts = 3,
             bool sendSucceeds = true,
             bool fileOnDisk = true,
@@ -707,6 +1146,11 @@ public sealed class DistributionServiceTests
                         BaseUrl = "https://apis-dev.ica.com/EmailAPI/",
                         RedirectAllTo = redirectAllTo
                     }),
+                    // The real service, on the same in-memory database. These tests cover
+                    // the CONFIGURED redirect, so no setting is stored and it falls through
+                    // to EmailOptions - which is the behaviour that has to keep working now
+                    // that a stored value can override it.
+                    new AppSettingService(factory, NullLogger<AppSettingService>.Instance),
                     host.Object,
                     NullLogger<DistributionService>.Instance)
             };

@@ -38,7 +38,7 @@
     }
 </div>
 
-@if (Distribution.RedirectingTo is string redirect)
+@if (redirectingTo is string redirect)
 {
     @* Never let a tester believe a customer was mailed. *@
     <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" Icon="@Icons.Material.Filled.Science">
@@ -55,11 +55,23 @@ else if (plan is null)
 {
     <MudText Typo="Typo.body2">Nothing to send yet.</MudText>
 }
-else if (!plan.CanSend)
+else if (!plan.CanSend && !plan.CanSplit)
 {
-    <MudAlert Severity="@(AlreadySent ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-3">
-        @plan.Blocked
-    </MudAlert>
+    @if (AlreadySent)
+    {
+        <MudAlert Severity="Severity.Success" Dense="true" Class="mb-3">
+            @plan.Blocked
+        </MudAlert>
+    }
+    else
+    {
+        @* Stands where the send button would be, so it has to say outright that sending
+           is off and why - a warning read as advice, and the missing button as a bug. *@
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">
+            <MudText Typo="Typo.body2"><b>This packet can't be sent yet.</b></MudText>
+            <MudText Typo="Typo.body2">@plan.Blocked</MudText>
+        </MudAlert>
+    }
 }
 else
 {
@@ -121,6 +133,12 @@ else
                 {
                     <MudChip T="string" Size="Size.Small" Class="ma-0 mr-1" Variant="Variant.Outlined">@documentCode</MudChip>
                 }
+                @if (message.IsPartOfSplit)
+                {
+                    <MudChip T="string" Size="Size.Small" Class="ma-0" Color="Color.Info">
+                        part @message.Part of @message.PartCount
+                    </MudChip>
+                }
             </MudTd>
             <MudTd DataLabel="Attachments">
                 @foreach (ShipmentDocument document in message.Documents)
@@ -134,14 +152,52 @@ else
         </RowTemplate>
     </MudTable>
 
+    @*
+        The size warning sits directly above the button it explains, not at the top of the
+        section: the technician's eye is on the button, and a warning a screen away read
+        as a missing button rather than a reason.
+    *@
+    @if (plan.CanSplit)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">
+            <MudText Typo="Typo.body2"><b>Too large for one email.</b></MudText>
+            <MudText Typo="Typo.body2">@plan.Blocked</MudText>
+        </MudAlert>
+    }
+    else if (plan.IsSplit)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+            Split into @plan.Messages.Count emails, the fewest that keep each one under the
+            size limit. Each email's subject and body say which part it is.
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                       Class="ml-2" Disabled="@sending" OnClick="@(() => SetSplitAsync(false))">
+                Undo split
+            </MudButton>
+        </MudAlert>
+    }
+
     <AuthorizeView Policy="Shipping">
         <Authorized>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                       StartIcon="@Icons.Material.Filled.Send"
-                       Disabled="@sending"
-                       OnClick="@(() => confirmOpen = true)">
-                @(sending ? "Sending…" : $"Send {plan.Messages.Count} message{(plan.Messages.Count == 1 ? "" : "s")}")
-            </MudButton>
+            @if (plan.CanSplit)
+            {
+                @* Splitting changes only the preview. Nothing is sent until the Send
+                   button that replaces this one is pressed and confirmed. *@
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.CallSplit"
+                           Disabled="@loading"
+                           OnClick="@(() => SetSplitAsync(true))">
+                    Split into @plan.SplitInto emails
+                </MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Send"
+                           Disabled="@sending"
+                           OnClick="@(() => confirmOpen = true)">
+                    @(sending ? "Sending…" : $"Send {plan.Messages.Count} message{(plan.Messages.Count == 1 ? "" : "s")}")
+                </MudButton>
+            }
         </Authorized>
         <NotAuthorized>
             @* Customer Service can see what would go out but does not send it. *@
@@ -232,7 +288,7 @@ else
     <DialogContent>
         @if (plan is not null)
         {
-            @if (Distribution.RedirectingTo is string confirmRedirect)
+            @if (redirectingTo is string confirmRedirect)
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
                     Redirected to <b>@confirmRedirect</b> — the addresses below will not
@@ -242,7 +298,10 @@ else
 
             <MudText Typo="Typo.body2" Class="mb-3">
                 @plan.Messages.Count separate message@(plan.Messages.Count == 1 ? "" : "s")
-                will be sent, because recipients are configured per document.
+                will be sent, because
+                @(plan.IsSplit
+                    ? "the attachments were too large for one email and have been split."
+                    : "recipients are configured per document.")
             </MudText>
 
             <MudList T="string" Dense="true">
@@ -267,6 +326,10 @@ else
                             </MudText>
                         }
                         <MudText Typo="Typo.caption">
+                            @if (message.IsPartOfSplit)
+                            {
+                                <b>Part @message.Part of @message.PartCount · </b>
+                            }
                             @string.Join(", ", message.Documents.Select(d => d.OriginalFileName))
                             · @FormatSize(message.TotalBytes)
                         </MudText>
@@ -311,14 +374,31 @@ else
     private bool sending;
     private bool confirmOpen;
 
+    /// <summary>
+    /// The technician chose to split an oversized email. Kept across re-plans, so an
+    /// upload does not silently put the block back; reset when the packet changes.
+    /// </summary>
+    private bool split;
+
     private int? loadedFor;
     private object? loadedChecklist;
 
+    /// <summary>
+    /// Distinct people, not addresses per message: a split sends the same recipient
+    /// several emails, and counting each one made one person read as several.
+    /// </summary>
     private int RecipientCount =>
-        plan?.Messages.Sum(m => m.Recipients.Count) ?? 0;
+        plan?.Messages
+            .SelectMany(m => m.Recipients)
+            .Select(r => r.Email)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count() ?? 0;
 
     private int BatchCount =>
         history.Select(s => s.SendBatch).Distinct().Count();
+
+    /// <summary>Where mail is diverted, or null when it reaches the real recipients.</summary>
+    private string? redirectingTo;
 
     /// <summary>A packet at its send limit is a success, not a problem to warn about.</summary>
     private bool AlreadySent =>
@@ -341,6 +421,11 @@ else
             return;
         }
 
+        if (loadedFor != PacketId)
+        {
+            split = false;
+        }
+
         loadedFor = PacketId;
         loadedChecklist = Checklist;
 
@@ -358,8 +443,13 @@ else
 
         try
         {
-            plan = await Distribution.PlanAsync(PacketId.Value);
+            plan = await Distribution.PlanAsync(PacketId.Value, split);
             history = await Distribution.HistoryAsync(PacketId.Value);
+
+            // Read each time rather than once: an administrator can change the redirect
+            // while this circuit is open, and the banner claiming where mail goes has to
+            // be the address it will actually go to.
+            redirectingTo = await Distribution.RedirectingToAsync();
         }
         catch (Exception ex)
         {
@@ -371,6 +461,12 @@ else
         {
             loading = false;
         }
+    }
+
+    private async Task SetSplitAsync(bool value)
+    {
+        split = value;
+        await ReloadAsync();
     }
 
     private async Task Send()
@@ -385,7 +481,7 @@ else
 
         try
         {
-            DistributionResult result = await Distribution.SendAsync(PacketId.Value, await CurrentUserAsync());
+            DistributionResult result = await Distribution.SendAsync(PacketId.Value, await CurrentUserAsync(), split);
 
             if (result.Ok)
             {

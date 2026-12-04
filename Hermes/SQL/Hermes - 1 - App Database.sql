@@ -1,18 +1,25 @@
 /**********************************************************************************
-    Hermes - application database (v1)
+    Hermes - application database (step 1 of 2)
 
     Run on  : the SQL Server holding the Hermes application database
-              localhost (Local), app-db-dev / app-db-test / app-db-staging / app-db
+              localhost (Local), app-db-dev / app-db-test / app-db-staging /
+              app-db-prod
 
-    ONE script, run ONCE per environment, as an identity with sysadmin rights. It
-    creates the database if it is absent, the service account login and its grants,
-    every table, and the reference data the application cannot start without.
+    ONE script, run ONCE per environment, as an identity with sysadmin rights:
 
-    Re-runnable. Every object is guarded, so running it twice changes nothing. It
-    does NOT drop anything.
+        sqlcmd -S app-db-prod.ica.com -E -C -b -i "Hermes - 1 - App Database.sql"
 
-    The companion script "Hermes - IND_App Permissions.sql" runs on the SYTELINE
-    server and grants the same account read-only access there. Both are needed.
+    It creates the database if it is absent, the service account login and its
+    grants, every table, and the reference data the application cannot start
+    without. It is the whole schema: the Piyovi document mapping, usage tracking and
+    import history that once shipped as separate v1.5-v1.7 scripts are sections 5a
+    and 6a.
+
+    Re-runnable. Every object is guarded, so running it twice changes nothing, and
+    running it on a database built from the older separate scripts brings it up to
+    date. It does NOT drop anything.
+
+    Then run "Hermes - 2 - Syteline.sql" on the SYTELINE server. Both are needed.
 
     WHAT IS DELIBERATELY NOT HERE
       - Customer configuration. Which documents a customer needs and who receives
@@ -35,6 +42,14 @@
       5. Syteline text keys are stored trimmed; order numbers compare
          case-insensitively under the database default collation.
 **********************************************************************************/
+
+-- Several tables carry filtered indexes, which cannot be created or written to
+-- unless both of these are ON. sqlcmd leaves QUOTED_IDENTIFIER OFF unless -I is
+-- passed, so set them here rather than depending on how the script is invoked.
+-- They last for the whole session, so every batch below runs with them.
+SET ANSI_NULLS ON
+SET QUOTED_IDENTIFIER ON
+GO
 
 USE [master]
 GO
@@ -446,6 +461,26 @@ BEGIN
         CONSTRAINT [PK_ShipCarrier] PRIMARY KEY CLUSTERED ([ShipCode] ASC)
     )
     PRINT 'Created dbo.ShipCarrier';
+END
+GO
+
+-- Settings a person changes from the Admin screen while the application is running,
+-- which is a different thing from configuration. appsettings and the app pool hold what
+-- an environment IS - its database, its Syteline instance, its mail host - and changing
+-- those is a deployment. This holds what someone decides without one.
+--
+-- Added after v1 first deployed. The script is guarded throughout, so an environment
+-- already carrying the schema picks this up simply by running it again.
+IF OBJECT_ID(N'dbo.AppSetting', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[AppSetting] (
+        [SettingKey]   NVARCHAR (100) NOT NULL,
+        [SettingValue] NVARCHAR (400) NULL,
+        [ModifiedOn]   DATETIME2 (3)  NOT NULL CONSTRAINT [DF_AppSetting_ModifiedOn] DEFAULT (SYSUTCDATETIME()),
+        [ModifiedBy]   NVARCHAR (100) NOT NULL,
+        CONSTRAINT [PK_AppSetting] PRIMARY KEY CLUSTERED ([SettingKey] ASC)
+    )
+    PRINT 'Created dbo.AppSetting';
 END
 GO
 
@@ -1038,6 +1073,153 @@ GO
 
 
 ----------------------------------------------------------------------------------
+-- 5a. Later schema: Piyovi mapping, usage tracking, import history
+----------------------------------------------------------------------------------
+
+-- dbo.DocumentType.PiyoviDocumentTypes - which Piyovi documentType values file as
+-- each Hermes document type, e.g. carrier_label_46, generic_bol. Comma separated,
+-- NULL for none. Maintained on the Document Catalogue screen; section 6 seeds it.
+IF COL_LENGTH(N'dbo.DocumentType', N'PiyoviDocumentTypes') IS NULL
+BEGIN
+    ALTER TABLE [dbo].[DocumentType]
+        ADD [PiyoviDocumentTypes] NVARCHAR (200) NULL
+    PRINT 'Added dbo.DocumentType.PiyoviDocumentTypes';
+END
+ELSE
+    PRINT 'dbo.DocumentType.PiyoviDocumentTypes already present';
+GO
+
+-- dbo.UsageEvent - one row per page shown, or per use of a feature that leaves no
+-- other trace. Feeds the visit figures on Admin > Metrics.
+--   VisitId     One Blazor circuit - a browser tab from opening Hermes to closing it.
+--   Name        The page path with ids folded out (/shipment/{id}), or a feature name.
+--   OccurredOn  Server local time, like every other Hermes timestamp, so days line up.
+IF OBJECT_ID(N'dbo.UsageEvent', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[UsageEvent] (
+        [Id]          BIGINT            IDENTITY (1, 1) NOT NULL,
+        [OccurredOn]  DATETIME2 (3)     NOT NULL,
+        [UserName]    NVARCHAR (100)    NOT NULL,
+        [VisitId]     UNIQUEIDENTIFIER  NOT NULL,
+        [EventType]   NVARCHAR (20)     NOT NULL,
+        [Name]        NVARCHAR (200)    NOT NULL,
+        CONSTRAINT [PK_UsageEvent] PRIMARY KEY CLUSTERED ([Id] ASC)
+    )
+    PRINT 'Created dbo.UsageEvent';
+END
+ELSE
+    PRINT 'dbo.UsageEvent already present';
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE name = N'CK_UsageEvent_EventType' AND parent_object_id = OBJECT_ID(N'dbo.UsageEvent'))
+BEGIN
+    ALTER TABLE [dbo].[UsageEvent]
+        ADD CONSTRAINT [CK_UsageEvent_EventType] CHECK ([EventType]=N'PageView' OR [EventType]=N'Feature')
+    PRINT 'Created CK_UsageEvent_EventType';
+END
+GO
+
+-- Every Metrics query is a date range, and these columns are all it reads.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_UsageEvent_OccurredOn' AND object_id = OBJECT_ID(N'dbo.UsageEvent'))
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_UsageEvent_OccurredOn]
+        ON [dbo].[UsageEvent]([OccurredOn] ASC)
+        INCLUDE([UserName], [VisitId], [EventType], [Name])
+    PRINT 'Created IX_UsageEvent_OccurredOn';
+END
+GO
+
+-- The journal behind Admin > Bulk Import > Undo.
+--   dbo.ImportBatch        One applied import file: who, when, which file, and whether
+--                          it has since been undone. Files that changed nothing are
+--                          not recorded.
+--   dbo.ImportBatchChange  One requirement or recipient the file created or changed,
+--                          with the values it held before, so undo can restore them.
+-- ImportedOn is UTC, to the millisecond, and every row the import wrote carries exactly
+-- that value as its CreatedOn or ModifiedOn. Undo relies on it to leave alone any row
+-- someone has changed since.
+IF OBJECT_ID(N'dbo.ImportBatch', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[ImportBatch] (
+        [Id]          INT             IDENTITY (1, 1) NOT NULL,
+        [FileName]    NVARCHAR (260)  NULL,
+        [ImportedOn]  DATETIME2 (3)   NOT NULL,
+        [ImportedBy]  NVARCHAR (100)  NOT NULL,
+        [Scopes]      INT             NOT NULL,
+        [UndoneOn]    DATETIME2 (3)   NULL,
+        [UndoneBy]    NVARCHAR (100)  NULL,
+        CONSTRAINT [PK_ImportBatch] PRIMARY KEY CLUSTERED ([Id] ASC)
+    )
+    PRINT 'Created dbo.ImportBatch';
+END
+ELSE
+    PRINT 'dbo.ImportBatch already present';
+GO
+
+-- The Bulk Import tab lists the most recent imports first.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ImportBatch_ImportedOn' AND object_id = OBJECT_ID(N'dbo.ImportBatch'))
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_ImportBatch_ImportedOn]
+        ON [dbo].[ImportBatch]([ImportedOn] DESC)
+    PRINT 'Created IX_ImportBatch_ImportedOn';
+END
+GO
+
+IF OBJECT_ID(N'dbo.ImportBatchChange', N'U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[ImportBatchChange] (
+        [Id]                     INT             IDENTITY (1, 1) NOT NULL,
+        [ImportBatchId]          INT             NOT NULL,
+        [RequirementId]          INT             NULL,
+        [ContactId]              INT             NULL,
+        [Change]                 NVARCHAR (20)   NOT NULL,
+        [PreviousIsActive]       BIT             NULL,
+        [PreviousIsRequired]     BIT             NULL,
+        [PreviousRecipientType]  NVARCHAR (10)   NULL,
+        [PreviousContactName]    NVARCHAR (150)  NULL,
+        CONSTRAINT [PK_ImportBatchChange] PRIMARY KEY CLUSTERED ([Id] ASC),
+        CONSTRAINT [FK_ImportBatchChange_ImportBatch] FOREIGN KEY ([ImportBatchId])
+            REFERENCES [dbo].[ImportBatch] ([Id]),
+        CONSTRAINT [FK_ImportBatchChange_Requirement] FOREIGN KEY ([RequirementId])
+            REFERENCES [dbo].[CustomerDocumentRequirement] ([Id]),
+        CONSTRAINT [FK_ImportBatchChange_Contact] FOREIGN KEY ([ContactId])
+            REFERENCES [dbo].[CustomerContact] ([Id])
+    )
+    PRINT 'Created dbo.ImportBatchChange';
+END
+ELSE
+    PRINT 'dbo.ImportBatchChange already present';
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE name = N'CK_ImportBatchChange_Change' AND parent_object_id = OBJECT_ID(N'dbo.ImportBatchChange'))
+BEGIN
+    ALTER TABLE [dbo].[ImportBatchChange]
+        ADD CONSTRAINT [CK_ImportBatchChange_Change]
+        CHECK ([Change]=N'Created' OR [Change]=N'Updated' OR [Change]=N'Reactivated')
+    PRINT 'Created CK_ImportBatchChange_Change';
+END
+GO
+
+-- A journal entry is about one row: a requirement or a recipient, never both or neither.
+IF NOT EXISTS (SELECT 1 FROM sys.objects WHERE name = N'CK_ImportBatchChange_OneTarget' AND parent_object_id = OBJECT_ID(N'dbo.ImportBatchChange'))
+BEGIN
+    ALTER TABLE [dbo].[ImportBatchChange]
+        ADD CONSTRAINT [CK_ImportBatchChange_OneTarget]
+        CHECK (([RequirementId] IS NULL AND [ContactId] IS NOT NULL)
+            OR ([RequirementId] IS NOT NULL AND [ContactId] IS NULL))
+    PRINT 'Created CK_ImportBatchChange_OneTarget';
+END
+GO
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ImportBatchChange_ImportBatchId' AND object_id = OBJECT_ID(N'dbo.ImportBatchChange'))
+BEGIN
+    CREATE NONCLUSTERED INDEX [IX_ImportBatchChange_ImportBatchId]
+        ON [dbo].[ImportBatchChange]([ImportBatchId] ASC)
+    PRINT 'Created IX_ImportBatchChange_ImportBatchId';
+END
+GO
+
+----------------------------------------------------------------------------------
 -- 6. Reference data
 --
 --    The document catalogue and the Syteline ship codes. Both are reference data
@@ -1053,33 +1235,63 @@ DECLARE @catalogue TABLE
     AllowedExtensions NVARCHAR(200), SortOrder INT, IsActive BIT
 );
 
+-- AllowedExtensions is NULL throughout, which means the document accepts any file
+-- type. It was '.pdf' on every row, which is how the catalogue shipped and which made
+-- the application-wide acceptance of any file type invisible: every document still
+-- refused everything but a PDF. A technician holding a .docx packing slip or a
+-- photographed certificate could not file it at all.
+--
+-- Restricting a type is now an administrator's decision on the Document Catalogue
+-- screen rather than something the install script decides for them.
 INSERT @catalogue (Code, Name, Description, TypicalSource, Acquisition, AllowedExtensions, SortOrder, IsActive) VALUES
-    (N'PACKSLIP', N'Packing Slip', NULL, N'Syteline', N'Manual', N'.pdf', 10, 1),
-    (N'COMMINV', N'Commercial Invoice', NULL, N'Syteline', N'Manual', N'.pdf', 20, 1),
-    (N'PROFORMA', N'Pro Forma/Credit Memo/Invoice', NULL, N'Syteline', N'Manual', N'.pdf', 30, 1),
-    (N'COO', N'Certificate of Origin', NULL, N'Syteline', N'Manual', N'.pdf', 40, 1),
-    (N'USMCA', N'USMCA', NULL, N'Syteline', N'Manual', N'.pdf', 50, 1),
-    (N'SHIPNOTIF', N'Ship Notification', NULL, N'Piyovi TMS; Syteline (DocTrac)', N'Manual', N'.pdf', 60, 1),
-    (N'BOL', N'Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 70, 1),
-    (N'CBOL', N'Carrier Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 80, 1),
-    (N'MBOL', N'Master Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 90, 1),
-    (N'CMANIFEST', N'Carrier Manifest', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 100, 1),
-    (N'MANIFEST', N'Manifest', NULL, N'N/A', N'Manual', N'.pdf', 110, 1),
-    (N'SHIPLBL', N'Ship Label', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 120, 1),
-    (N'ADG', N'Air Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 130, 1),
-    (N'GDG', N'Ground Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', N'.pdf', 140, 1),
-    (N'CCINV', N'Commercial Carrier Invoice', NULL, N'Piyovi TMS', N'Manual', N'.pdf', 150, 1),
-    (N'CCONSINV', N'Commercial Consular Invoice', NULL, N'Shipping Technician', N'Manual', N'.pdf', 160, 1),
-    (N'SLI', N'Shipper''s Letter(s) of Instruction', NULL, N'Shipping Technician', N'Manual', N'.pdf', 170, 1),
-    (N'KCOO', N'Korea Certificate of Origin', NULL, N'Shipping Technician', N'Manual', N'.pdf', 180, 1),
-    (N'CUSTOMDOC', N'Custom Document', NULL, N'Shipping Technician', N'Manual', N'.pdf', 190, 1),
-    (N'COA', N'Certificate of Analysis', NULL, N'Web Application', N'Manual', N'.pdf', 200, 1),
-    (N'SDS', N'(M)SDS', NULL, N'Web Application', N'Manual', N'.pdf', 210, 1);
+    (N'PACKSLIP', N'Packing Slip', NULL, N'Syteline', N'Manual', NULL, 10, 1),
+    (N'COMMINV', N'Commercial Invoice', NULL, N'Syteline', N'Manual', NULL, 20, 1),
+    (N'PROFORMA', N'Pro Forma/Credit Memo/Invoice', NULL, N'Syteline', N'Manual', NULL, 30, 1),
+    (N'COO', N'Certificate of Origin', NULL, N'Syteline', N'Manual', NULL, 40, 1),
+    (N'USMCA', N'USMCA', NULL, N'Syteline', N'Manual', NULL, 50, 1),
+    (N'SHIPNOTIF', N'Ship Notification', NULL, N'Piyovi TMS; Syteline (DocTrac)', N'Manual', NULL, 60, 1),
+    (N'BOL', N'Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 70, 1),
+    (N'CBOL', N'Carrier Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 80, 1),
+    (N'MBOL', N'Master Bill of Lading', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 90, 1),
+    (N'CMANIFEST', N'Carrier Manifest', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 100, 1),
+    (N'MANIFEST', N'Manifest', NULL, N'N/A', N'Manual', NULL, 110, 1),
+    (N'SHIPLBL', N'Ship Label', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 120, 1),
+    (N'ADG', N'Air Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 130, 1),
+    (N'GDG', N'Ground Dangerous Goods', NULL, N'Piyovi TMS; Shipping Technician', N'Manual', NULL, 140, 1),
+    (N'CCINV', N'Commercial Carrier Invoice', NULL, N'Piyovi TMS', N'Manual', NULL, 150, 1),
+    (N'CCONSINV', N'Commercial Consular Invoice', NULL, N'Shipping Technician', N'Manual', NULL, 160, 1),
+    (N'SLI', N'Shipper''s Letter(s) of Instruction', NULL, N'Shipping Technician', N'Manual', NULL, 170, 1),
+    (N'KCOO', N'Korea Certificate of Origin', NULL, N'Shipping Technician', N'Manual', NULL, 180, 1),
+    (N'CUSTOMDOC', N'Custom Document', NULL, N'Shipping Technician', N'Manual', NULL, 190, 1),
+    (N'COA', N'Certificate of Analysis', NULL, N'Web Application', N'Manual', NULL, 200, 1),
+    (N'SDS', N'(M)SDS', NULL, N'Web Application', N'Manual', NULL, 210, 1);
 
 INSERT dbo.DocumentType (Code, Name, Description, TypicalSource, AcquisitionMethod, AllowedExtensions, SortOrder, IsActive, CreatedOn, CreatedBy)
 SELECT c.Code, c.Name, c.Description, c.TypicalSource, c.Acquisition, c.AllowedExtensions, c.SortOrder, c.IsActive, SYSUTCDATETIME(), N'install'
 FROM   @catalogue c
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.DocumentType d WHERE d.Code = c.Code);
+
+-- Environments installed before the catalogue stopped restricting file types still hold
+-- '.pdf' on every row, so they would keep refusing everything else no matter what the
+-- application now allows. Clear it.
+--
+-- Deliberately narrow. Only rows this script created (CreatedBy = 'install') and that
+-- nobody has edited since (ModifiedOn IS NULL) are touched, and only where the value is
+-- still exactly the seeded '.pdf'. An administrator who has restricted a type on purpose
+-- keeps their restriction, including through a re-run - the script is run again on every
+-- deployment, and silently undoing someone's configuration each time would be worse than
+-- the problem being fixed.
+UPDATE dbo.DocumentType
+SET    AllowedExtensions = NULL
+WHERE  AllowedExtensions = N'.pdf'
+AND    CreatedBy = N'install'
+AND    ModifiedOn IS NULL
+AND    Code IN (SELECT Code FROM @catalogue);
+
+IF @@ROWCOUNT > 0
+    PRINT N'Cleared the seeded .pdf restriction from the document catalogue.';
+ELSE
+    PRINT N'Document catalogue file types already unrestricted or set by an administrator.';
 DECLARE @typeCount INT = (SELECT COUNT(*) FROM dbo.DocumentType);
 PRINT CONCAT('Document catalogue: ', @typeCount, ' type(s)');
 GO
@@ -1332,6 +1544,45 @@ PRINT CONCAT('Ship carriers: ', @carrierCount, ' code(s)');
 GO
 
 ----------------------------------------------------------------------------------
+-- 6a. The starting Piyovi document mapping.
+--
+-- PACKSLIP takes Piyovi's packing slips only until Syteline produces them; take these
+-- off on the Document Catalogue screen once it does. Commercial invoices and bills of
+-- lading map to two types each on purpose - when a packet needs both, the technician is
+-- asked which one a document is. SLI and CUSTOMDOC are left unmapped: add generic_sli or
+-- custom_document on the screen if they are ever wanted from Piyovi.
+----------------------------------------------------------------------------------
+
+DECLARE @piyovi TABLE (Code NVARCHAR(20), PiyoviDocumentTypes NVARCHAR(200));
+
+INSERT @piyovi (Code, PiyoviDocumentTypes) VALUES
+    (N'PACKSLIP', N'generic_ps,custompackingslip'),
+    (N'SHIPLBL', N'carrier_label_46,carrier_label_48,generic_label_46'),
+    (N'COMMINV', N'generic_ci,doc_ci'),
+    (N'CCINV', N'generic_ci,doc_ci'),
+    (N'BOL', N'generic_bol,doc_bol'),
+    (N'CBOL', N'generic_bol,doc_bol'),
+    (N'GDG', N'doc_ground_dg'),
+    (N'ADG', N'doc_air_dg');
+
+-- Clearing a mapping on the screen sets ModifiedOn, which is what keeps a re-run from
+-- restoring it. 'seed' is what catalogue rows were stamped with before the install
+-- script was consolidated; databases built then still carry it.
+UPDATE d
+SET    d.PiyoviDocumentTypes = p.PiyoviDocumentTypes
+FROM   dbo.DocumentType d
+JOIN   @piyovi p ON p.Code = d.Code
+WHERE  d.PiyoviDocumentTypes IS NULL
+AND    d.CreatedBy IN (N'install', N'seed')
+AND    d.ModifiedOn IS NULL;
+
+IF @@ROWCOUNT > 0
+    PRINT N'Seeded the Piyovi document type mapping.';
+ELSE
+    PRINT N'Piyovi document type mapping already present or set by an administrator.';
+GO
+
+----------------------------------------------------------------------------------
 -- 7. Verify
 ----------------------------------------------------------------------------------
 
@@ -1349,5 +1600,5 @@ GO
 
 PRINT '';
 PRINT 'Hermes application database ready.';
-PRINT 'Next: run "Hermes - IND_App Permissions.sql" on the Syteline server.';
+PRINT 'Next: run "Hermes - 2 - Syteline.sql" on the Syteline server.';
 GO

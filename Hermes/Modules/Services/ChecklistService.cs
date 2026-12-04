@@ -19,6 +19,15 @@ public sealed record ChecklistItem
     public required string Name { get; init; }
     public string? TypicalSource { get; init; }
 
+    /// <summary>
+    /// The file types this document type restricts uploads to, or null for any type.
+    /// </summary>
+    /// <remarks>
+    /// Not <c>required</c>: null is the ordinary answer and the one every document type
+    /// ships with, so demanding it at every construction site would be noise.
+    /// </remarks>
+    public string? AcceptedExtensions { get; init; }
+
     /// <summary>False when the requirement is configured as optional.</summary>
     public required bool IsRequired { get; init; }
 
@@ -213,6 +222,7 @@ public sealed class ChecklistService(
                 Code = requirement.DocumentType?.Code ?? requirement.DocumentTypeId.ToString(),
                 Name = requirement.DocumentType?.Name ?? $"Document type {requirement.DocumentTypeId}",
                 TypicalSource = requirement.DocumentType?.TypicalSource,
+                AcceptedExtensions = requirement.DocumentType?.AllowedExtensions,
                 IsRequired = requirement.IsRequired,
                 // Oldest first: the order they were attached in is the order the pages
                 // of a scanned certificate were fed through, which is the order they

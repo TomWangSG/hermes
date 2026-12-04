@@ -24,9 +24,14 @@ public interface IDocumentService
     /// the new row. Other files on the same requirement are untouched. When null the
     /// upload is purely additive — which is the normal case since v1.2.
     /// </param>
+    /// <param name="sourceSystem">
+    /// The system the file was retrieved from, such as Piyovi, or null when a person
+    /// supplied it. A retrieved file is recorded as Generated rather than Uploaded.
+    /// </param>
     Task<UploadResult> UploadAsync(
         int packetId, int documentTypeId, string fileName, Stream content, long declaredSize,
-        string user, int? replacesDocumentId = null, CancellationToken ct = default);
+        string user, int? replacesDocumentId = null, string? sourceSystem = null,
+        CancellationToken ct = default);
 
     /// <summary>Soft-deletes one document, leaving the file on disk.</summary>
     Task RemoveAsync(int documentId, string user, CancellationToken ct = default);
@@ -34,7 +39,12 @@ public interface IDocumentService
     /// <summary>The document plus an open stream, or null when either is missing.</summary>
     Task<(ShipmentDocument Document, Stream Content)?> OpenAsync(int documentId, CancellationToken ct = default);
 
-    IReadOnlyList<string> AllowedExtensions { get; }
+    /// <summary>
+    /// The file types the pickers suggest. Not a restriction - an upload of any type is
+    /// accepted unless the document type names a list of its own.
+    /// </summary>
+    IReadOnlyList<string> OfferedExtensions { get; }
+
     long MaxFileBytes { get; }
 }
 
@@ -48,13 +58,14 @@ public sealed class DocumentService(
 {
     private readonly DocumentStoreOptions _options = storeOptions.Value;
 
-    public IReadOnlyList<string> AllowedExtensions => _options.AllowedExtensionList();
+    public IReadOnlyList<string> OfferedExtensions => _options.OfferedExtensionList();
 
     public long MaxFileBytes => _options.MaxFileBytes;
 
     public async Task<UploadResult> UploadAsync(
         int packetId, int documentTypeId, string fileName, Stream content, long declaredSize,
-        string user, int? replacesDocumentId = null, CancellationToken ct = default)
+        string user, int? replacesDocumentId = null, string? sourceSystem = null,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(fileName))
         {
@@ -63,12 +74,11 @@ public sealed class DocumentService(
 
         string extension = Path.GetExtension(fileName).ToLowerInvariant();
 
-        if (!AllowedExtensions.Contains(extension))
-        {
-            return UploadResult.Rejected(
-                $"{extension} files are not accepted. Allowed: {string.Join(", ", AllowedExtensions)}.");
-        }
-
+        // No application-wide whitelist. A shipment carries whatever the customer, the
+        // carrier or the regulator produced, and a central list meant a document nobody
+        // anticipated could not be filed until someone deployed a configuration change.
+        // Restriction now lives on the document type, where an administrator can set it -
+        // see the per-type check below.
         if (declaredSize > MaxFileBytes)
         {
             return UploadResult.Rejected(
@@ -100,11 +110,10 @@ public sealed class DocumentService(
             return UploadResult.Rejected("That document type no longer exists.");
         }
 
-        // A document type may narrow the application's list - a certificate that must be
-        // a PDF rather than a phone photograph, say. Checked here rather than with the
-        // global list above because it needs the type, which needs the packet. The
-        // catalogue screen refuses a list that tries to WIDEN the global set, so this can
-        // only ever reject something the store would otherwise have taken.
+        // The only file-type restriction there is: what the document type names. A
+        // certificate that must be a PDF rather than a phone photograph, say. Checked here
+        // rather than at the top because it needs the type, which needs the packet.
+        // Nothing set means anything is accepted, which is the default for a new type.
         if (!string.IsNullOrWhiteSpace(type.AllowedExtensions))
         {
             string[] permitted = type.AllowedExtensions
@@ -203,7 +212,8 @@ public sealed class DocumentService(
             ContentType = ContentTypeFor(extension),
             FileSizeBytes = stored.SizeBytes,
             ContentHash = stored.ContentHash,
-            Source = DocumentSource.Uploaded,
+            Source = sourceSystem is null ? DocumentSource.Uploaded : DocumentSource.Generated,
+            SourceSystem = sourceSystem,
             UploadedOn = DateTime.UtcNow,
             UploadedBy = user
         };
@@ -235,6 +245,7 @@ public sealed class DocumentService(
                 ? $"{document.OriginalFileName} ({FormatSize(stored.SizeBytes)}) replaced "
                   + replacing.OriginalFileName
                 : $"{document.OriginalFileName} ({FormatSize(stored.SizeBytes)})"
+                  + (sourceSystem is null ? string.Empty : $" from {sourceSystem}")
         }).Document = document;
 
         await context.SaveChangesAsync(ct).ConfigureAwait(false);

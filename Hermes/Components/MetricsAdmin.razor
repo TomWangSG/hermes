@@ -1,0 +1,259 @@
+@using Hermes.Modules.Usage
+
+@inject IMetricsService Metrics
+@inject IUsageTracker Usage
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject ILogger<MetricsAdmin> Logger
+
+@*
+    Admin > Metrics, ported from Garments' admin Metrics page: how much Hermes is used and
+    what is moving through it, each figure beside the same-length period before. Visit
+    figures come from UsageEvent, recorded by MainLayout; shipment figures from the
+    shipment tables, so they cover Hermes's whole history.
+*@
+
+<div class="d-flex flex-wrap align-center mb-2" style="gap:12px;">
+    <div>
+        <MudText Typo="Typo.body1">
+            How much Hermes is used and what is moving through it, compared with the period before.
+        </MudText>
+        @if (summary is not null)
+        {
+            <MudText Typo="Typo.body2" Class="mud-text-secondary">
+                Showing @MetricsFormat.Day(summary.From) – @MetricsFormat.Day(summary.To).
+            </MudText>
+        }
+    </div>
+    <MudSpacer />
+    <MudSelect T="MetricsRange" Class="metrics-range" Value="range" ValueChanged="@OnRangeChanged" Label="Date range"
+               Variant="Variant.Outlined" Dense="true" Style="min-width:180px;">
+        @foreach (MetricsRange r in Enum.GetValues<MetricsRange>())
+        {
+            <MudSelectItem T="MetricsRange" Value="@r">@MetricsFormat.Label(r)</MudSelectItem>
+        }
+    </MudSelect>
+    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ContentCopy"
+               Disabled="@(summary is null)" OnClick="@CopySummary">
+        Copy summary
+    </MudButton>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download"
+               Disabled="@(summary is null || exporting)" OnClick="@Export">
+        @(exporting ? "Exporting…" : "Export to CSV")
+    </MudButton>
+</div>
+
+@if (summary is not null && MetricsFormat.TrackingIsPartial(summary))
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-4">
+        @if (summary.TrackingStartedAt is { } started)
+        {
+            <span>Visit tracking began on <strong>@MetricsFormat.Day(started)</strong>, so visit figures cover only the days since.</span>
+        }
+        else
+        {
+            <span>No visits have been recorded yet. Visit figures appear once people use Hermes after this update ships.</span>
+        }
+        Shipment figures cover Hermes's whole history.
+    </MudAlert>
+}
+
+@if (summary is null)
+{
+    @if (loading)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="my-4" />
+    }
+    else
+    {
+        <MudText Class="my-6 mud-text-secondary">No metrics to show. Try another date range.</MudText>
+    }
+}
+else
+{
+    <div class="metrics @(loading ? "stale" : null)">
+        <MudText Typo="Typo.subtitle1" Class="section-title">Usage</MudText>
+        <div class="tiles">
+            @foreach (MetricValue k in summary.Kpis.Where(k => k.IsUsage))
+            {
+                @Tile(k)
+            }
+        </div>
+
+        <MudText Typo="Typo.subtitle1" Class="section-title">Shipments</MudText>
+        <div class="tiles">
+            @foreach (MetricValue k in summary.Kpis.Where(k => !k.IsUsage))
+            {
+                @Tile(k)
+            }
+        </div>
+
+        <MudText Typo="Typo.subtitle1" Class="section-title">
+            Over time <span class="mud-text-secondary">by @summary.Granularity.ToString().ToLowerInvariant()</span>
+        </MudText>
+        <div class="charts">
+            <MetricsColumnChart Title="Visits" Points="@summary.Trend" Granularity="@summary.Granularity"
+                                Value="@(p => p.Visits)"
+                                Detail="@(p => $"{p.People:N0} {(p.People == 1 ? "person" : "people")}")" />
+            <MetricsColumnChart Title="Shipments opened" Points="@summary.Trend" Granularity="@summary.Granularity"
+                                Value="@(p => p.Opened)"
+                                Detail="@(p => $"{p.Sent:N0} sent")" />
+        </div>
+
+        <MudText Typo="Typo.subtitle1" Class="section-title">Breakdown</MudText>
+        <div class="breakdowns">
+            @Ranked("Shipments opened by site", "Shipments", summary.ShipmentsBySite)
+            @Ranked("Shipments opened by customer", "Shipments", summary.ShipmentsByCustomer)
+            @Ranked("Documents attached by type", "Documents", summary.DocumentsByType)
+            @Ranked("Most-used pages", "Views", summary.Pages)
+            @Ranked("Features used", "Uses", summary.Features)
+        </div>
+    </div>
+}
+
+@code {
+    private MetricsRange range = MetricsFormat.DefaultRange;
+    private MetricsSummary? summary;
+    private bool loading;
+    private bool exporting;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task OnRangeChanged(MetricsRange value)
+    {
+        range = value;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        try
+        {
+            (DateTime from, DateTime to) = MetricsFormat.Dates(range, DateTime.Today);
+            summary = await Metrics.GetSummaryAsync(from, to);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load metrics for {Range}.", range);
+            Snackbar.Add("Could not load metrics. The error has been logged.", Severity.Error);
+            summary = null;
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private async Task CopySummary()
+    {
+        if (summary is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", MetricsFormat.SummaryText(summary));
+            Snackbar.Add("Summary copied. Paste it into an email or report.", Severity.Success);
+            await Usage.TrackFeatureAsync(TrackedFeature.MetricsCopySummary);
+        }
+        catch (JSException)
+        {
+            Snackbar.Add("Could not copy the summary. The browser refused access to the clipboard.", Severity.Warning);
+        }
+    }
+
+    private async Task Export()
+    {
+        if (summary is null)
+        {
+            return;
+        }
+
+        exporting = true;
+        try
+        {
+            // A byte-order mark, or Excel reads the en dash and any accented customer
+            // name as Windows-1252.
+            byte[] bytes = [.. System.Text.Encoding.UTF8.GetPreamble(),
+                            .. System.Text.Encoding.UTF8.GetBytes(MetricsFormat.Csv(summary))];
+            using MemoryStream stream = new(bytes);
+            using DotNetStreamReference reference = new(stream);
+            await JS.InvokeVoidAsync("downloadFileFromStream",
+                $"hermes-metrics-{summary.From:yyyy-MM-dd}-to-{summary.To:yyyy-MM-dd}.csv", reference);
+            await Usage.TrackFeatureAsync(TrackedFeature.MetricsExport);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not export metrics.");
+            Snackbar.Add("Could not export metrics. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            exporting = false;
+        }
+    }
+
+    private RenderFragment Tile(MetricValue k) => __builder =>
+    {
+        MetricDelta? d = MetricsFormat.Delta(k);
+        string versus = MetricsFormat.PreviousLabel(summary!);
+        <MudPaper Class="tile metrics-tile pa-4" Elevation="1">
+            <MudText Typo="Typo.body2" Class="mud-text-secondary tile-label">@k.Label</MudText>
+            <div class="tile-value">@MetricsFormat.Value(k, k.Current)</div>
+            <MudText Typo="Typo.caption">
+                @if (d is null)
+                {
+                    <span class="mud-text-secondary">
+                        @(k.Current is null ? "Nothing to measure yet" : $"Not tracked in the {versus}")
+                    </span>
+                }
+                else
+                {
+                    <span class="delta @d.Tone.ToString().ToLowerInvariant()">
+                        <span aria-hidden="true">@(d.Direction > 0 ? "▲" : d.Direction < 0 ? "▼" : "→")</span>
+                        @MetricsFormat.Describe(d)
+                    </span>
+                    <span class="mud-text-secondary"> vs @versus</span>
+                }
+            </MudText>
+        </MudPaper>
+    };
+
+    // A table with an inline bar, so the list is its own table view.
+    private RenderFragment Ranked(string title, string unit, IReadOnlyList<NamedCount> rows) => __builder =>
+    {
+        int max = Math.Max(1, rows.Count == 0 ? 0 : rows.Max(r => r.Count));
+        <MudPaper Class="pa-4 metrics-card" Elevation="1">
+            <MudText Typo="Typo.subtitle2" Class="mb-2 card-title">@title</MudText>
+            @if (rows.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">Nothing in this period.</MudText>
+            }
+            else
+            {
+                <table class="ranked">
+                    <thead>
+                        <tr><th>Name</th><th class="num">@unit</th><th class="num">People</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (NamedCount r in rows)
+                        {
+                            <tr>
+                                <td>
+                                    <div>@r.Name</div>
+                                    <div class="track" aria-hidden="true">
+                                        <div class="bar" style="width:@((100.0 * r.Count / max).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))%"></div>
+                                    </div>
+                                </td>
+                                <td class="num">@r.Count.ToString("N0")</td>
+                                <td class="num mud-text-secondary">@r.Users.ToString("N0")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </MudPaper>
+    };
+}

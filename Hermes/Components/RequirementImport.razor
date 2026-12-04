@@ -3,6 +3,7 @@
 
 @inject IRequirementImportService Import
 @inject AuthenticationStateProvider AuthState
+@inject IAuthorizationService Authorization
 @inject ISnackbar Snackbar
 @inject ILogger<RequirementImport> Logger
 
@@ -12,247 +13,401 @@
     Upload previews; it never writes. Applying is a separate, deliberate act, and it is
     blocked while any row is in error — a half-applied file is worse than a rejected one,
     because the administrator cannot tell which half landed.
+
+    Admin only, checked here as well as by the Admin page's AuthorizeView. Apply and Undo
+    write configuration for many customers at once, so the rule must not depend on where
+    this component happens to be placed. Each write checks again rather than trusting
+    the check made when the tab opened.
 *@
 
-<MudText Typo="Typo.body2" Class="mb-4">
-    Load many customers at once from a spreadsheet. Uploading shows what <em>would</em>
-    change; nothing is written until you apply it. Importing only ever adds or updates —
-    configuration the file does not mention is left alone, so removing something stays a
-    deliberate act on the <strong>Customer Requirements</strong> tab.
-</MudText>
-
-<MudPaper Class="pa-4 mb-4" Elevation="1">
-    <div class="d-flex flex-wrap align-center" style="gap:12px;">
-        <MudFileUpload T="IBrowserFile" Accept=".csv,text/csv" MaximumFileCount="1"
-                       FilesChanged="@LoadPreview">
-            <ActivatorContent>
-                <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                           StartIcon="@Icons.Material.Filled.UploadFile"
-                           Disabled="@isBusy">
-                    Choose a CSV file
-                </MudButton>
-            </ActivatorContent>
-        </MudFileUpload>
-
-        <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Download"
-                   Href="/admin/requirements-template.csv" Target="_blank">
-            Download template
-        </MudButton>
-
-        @if (fileName is not null)
-        {
-            <MudChip T="string" Size="Size.Small" Class="ma-0" Color="Color.Info">@fileName</MudChip>
-        }
-
-        @if (preview is not null)
-        {
-            <MudSpacer />
-            <MudButton Variant="Variant.Text" OnClick="@Clear" Disabled="@isBusy">Clear</MudButton>
-        }
-    </div>
-
-    <MudText Typo="Typo.caption" Class="d-block mt-2">
-        Columns: <strong>CustNum</strong>, CustSeq, SiteRef, DocumentCode, Required, Email,
-        RecipientType, ContactName — matched by name, in any order.
-        Blank <strong>CustSeq</strong> means every ship-to and blank <strong>SiteRef</strong>
-        means every site. A row with an email and no document code adds a recipient of
-        <em>every</em> document.
+@if (isAdmin)
+{
+    <MudText Typo="Typo.body2" Class="mb-4">
+        Load many customers at once from a spreadsheet. Uploading shows what <em>would</em>
+        change; nothing is written until you apply it. Importing only ever adds or updates —
+        configuration the file does not mention is left alone, so removing something stays a
+        deliberate act on the <strong>Customer Requirements</strong> tab. An applied file can be
+        taken back from <strong>Recent imports</strong> below.
     </MudText>
 
-    @if (isBusy)
-    {
-        <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-3" />
-    }
-</MudPaper>
+    <MudPaper Class="pa-4 mb-4" Elevation="1">
+        <div class="d-flex flex-wrap align-center" style="gap:12px;">
+            <MudFileUpload T="IBrowserFile" Accept=".csv,text/csv" MaximumFileCount="1"
+                           FilesChanged="@LoadPreview">
+                <ActivatorContent>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.UploadFile"
+                               Disabled="@isBusy">
+                        Choose a CSV file
+                    </MudButton>
+                </ActivatorContent>
+            </MudFileUpload>
 
-@if (outcome is not null)
-{
-    <MudAlert Severity="Severity.Success" Class="mb-4">
-        <MudText Typo="Typo.body2">
-            Imported across <strong>@outcome.Scopes</strong> scope@(outcome.Scopes == 1 ? "" : "s"):
-            <strong>@outcome.RequirementsCreated</strong> document@(outcome.RequirementsCreated == 1 ? "" : "s") added,
-            <strong>@outcome.RequirementsUpdated</strong> updated,
-            <strong>@outcome.RecipientsCreated</strong> recipient@(outcome.RecipientsCreated == 1 ? "" : "s") added,
-            <strong>@outcome.RecipientsReactivated</strong> reactivated.
-            @if (outcome.Unchanged > 0)
+            @* "./" - relative to the <base href>, not the site root. Hermes deploys as an IIS
+               application under /Hermes, so a leading slash asks apps-<env>.ica.com for a
+               template that only exists inside the application, and the browser gets a 404. *@
+            <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Download"
+                       Href="./admin/requirements-template.csv" Target="_blank">
+                Download template
+            </MudButton>
+
+            @if (fileName is not null)
             {
-                <span>@outcome.Unchanged row@(outcome.Unchanged == 1 ? " was" : "s were") already configured.</span>
+                <MudChip T="string" Size="Size.Small" Class="ma-0" Color="Color.Info">@fileName</MudChip>
             }
-        </MudText>
-    </MudAlert>
-}
 
-@if (preview is not null)
-{
-    @if (preview.Errors.Count > 0)
+            @if (preview is not null)
+            {
+                <MudSpacer />
+                <MudButton Variant="Variant.Text" OnClick="@Clear" Disabled="@isBusy">Clear</MudButton>
+            }
+        </div>
+
+        <MudText Typo="Typo.caption" Class="d-block mt-2">
+            Columns: <strong>CustNum</strong>, CustSeq, SiteRef, DocumentCode, Required, Email,
+            RecipientType, ContactName — matched by name, in any order. The Document_Email
+            export's own headings (Customer, Ship-To, Site, Document, Required(active),
+            Receipient Email) work as they are.
+            Blank <strong>CustSeq</strong> means every ship-to and blank <strong>SiteRef</strong>
+            means every site. A row with an email and no document code adds a recipient of
+            <em>every</em> document.
+        </MudText>
+
+        @if (isBusy)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mt-3" />
+        }
+    </MudPaper>
+
+    @if (outcome is not null)
     {
-        <MudPaper Class="pa-4 mb-4" Elevation="1">
-            <MudAlert Severity="Severity.Error" Class="mb-3">
+        <MudAlert Severity="Severity.Success" Class="mb-4">
+            <MudText Typo="Typo.body2">
+                Imported across <strong>@outcome.Scopes</strong> scope@(outcome.Scopes == 1 ? "" : "s"):
+                <strong>@outcome.RequirementsCreated</strong> document@(outcome.RequirementsCreated == 1 ? "" : "s") added,
+                <strong>@outcome.RequirementsUpdated</strong> updated,
+                <strong>@outcome.RecipientsCreated</strong> recipient@(outcome.RecipientsCreated == 1 ? "" : "s") added,
+                <strong>@outcome.RecipientsReactivated</strong> reactivated.
+                @if (outcome.Unchanged > 0)
+                {
+                    <span>@outcome.Unchanged row@(outcome.Unchanged == 1 ? " was" : "s were") already configured.</span>
+                }
+            </MudText>
+        </MudAlert>
+    }
+
+    @if (preview is not null)
+    {
+        @if (preview.IgnoredColumns.Count > 0)
+        {
+            @* A warning, not an error: workbooks carry note columns. But a misspelt heading
+               lands here too, and would otherwise drop that column without a word. *@
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
                 <MudText Typo="Typo.body2">
-                    <strong>@preview.Errors.Count problem@(preview.Errors.Count == 1 ? "" : "s")</strong>
-                    in this file. Nothing has been imported. Fix the file and upload it again —
-                    Hermes will not apply part of a file.
+                    Hermes did not recognise
+                    @(preview.IgnoredColumns.Count == 1 ? "this column" : "these columns") and ignored
+                    @(preview.IgnoredColumns.Count == 1 ? "it" : "them"):
+                    <strong>@string.Join(", ", preview.IgnoredColumns.Select(c => $"\"{c}\""))</strong>.
+                    If one of them holds data you meant to import, rename its heading and upload again.
                 </MudText>
             </MudAlert>
+        }
 
-            <MudTable Items="@preview.Errors" Dense="true" Elevation="0" Bordered="true" T="ImportError"
-                      RowsPerPage="25">
-                <HeaderContent>
-                    <MudTh Style="width:1%; white-space:nowrap">Line</MudTh>
-                    <MudTh>Problem</MudTh>
-                </HeaderContent>
-                <RowTemplate Context="issue">
-                    <MudTd DataLabel="Line">
-                        @* Line 0 means the file as a whole rather than a row in it. *@
-                        <MudText Typo="Typo.body2">@(issue.LineNumber > 0 ? issue.LineNumber.ToString() : "—")</MudText>
-                    </MudTd>
-                    <MudTd DataLabel="Problem">@issue.Message</MudTd>
-                </RowTemplate>
-                <PagerContent>
-                    <MudTablePager PageSizeOptions="@(new[] { 25, 50, 100 })"
-                                   InfoFormat="{first_item}-{last_item} of {all_items}" />
-                </PagerContent>
-            </MudTable>
-        </MudPaper>
+        @if (preview.Errors.Count > 0)
+        {
+            <MudPaper Class="pa-4 mb-4" Elevation="1">
+                <MudAlert Severity="Severity.Error" Class="mb-3">
+                    <MudText Typo="Typo.body2">
+                        <strong>@preview.Errors.Count problem@(preview.Errors.Count == 1 ? "" : "s")</strong>
+                        in this file. Nothing has been imported. Fix the file and upload it again —
+                        Hermes will not apply part of a file.
+                    </MudText>
+                </MudAlert>
+
+                <MudTable Items="@preview.Errors" Dense="true" Elevation="0" Bordered="true" T="ImportError"
+                          RowsPerPage="25">
+                    <HeaderContent>
+                        <MudTh Style="width:1%; white-space:nowrap">Line</MudTh>
+                        <MudTh>Problem</MudTh>
+                    </HeaderContent>
+                    <RowTemplate Context="issue">
+                        <MudTd DataLabel="Line">
+                            @* Line 0 means the file as a whole rather than a row in it. *@
+                            <MudText Typo="Typo.body2">@(issue.LineNumber > 0 ? issue.LineNumber.ToString() : "—")</MudText>
+                        </MudTd>
+                        <MudTd DataLabel="Problem">@issue.Message</MudTd>
+                    </RowTemplate>
+                    <PagerContent>
+                        <MudTablePager PageSizeOptions="@(new[] { 25, 50, 100 })"
+                                       InfoFormat="{first_item}-{last_item} of {all_items}" />
+                    </PagerContent>
+                </MudTable>
+            </MudPaper>
+        }
+
+        @if (preview.Items.Count > 0)
+        {
+            <MudPaper Class="pa-4" Elevation="1">
+                <div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
+                    <MudText Typo="Typo.subtitle1">
+                        @(preview.CanApply ? "Ready to apply" : "Rows that parsed")
+                    </MudText>
+
+                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Default">
+                        @preview.LinesRead line@(preview.LinesRead == 1 ? "" : "s") ·
+                        @preview.Scopes scope@(preview.Scopes == 1 ? "" : "s")
+                    </MudChip>
+
+                    @if (preview.RequirementsCreated > 0)
+                    {
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Success">
+                            @preview.RequirementsCreated document@(preview.RequirementsCreated == 1 ? "" : "s") to add
+                        </MudChip>
+                    }
+                    @if (preview.RequirementsUpdated > 0)
+                    {
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Warning">
+                            @preview.RequirementsUpdated to update
+                        </MudChip>
+                    }
+                    @if (preview.RecipientsCreated + preview.RecipientsReactivated > 0)
+                    {
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Info">
+                            @(preview.RecipientsCreated + preview.RecipientsReactivated) recipient change@(preview.RecipientsCreated + preview.RecipientsReactivated == 1 ? "" : "s")
+                        </MudChip>
+                    }
+                    @if (preview.Unchanged > 0)
+                    {
+                        <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
+                            @preview.Unchanged already configured
+                        </MudChip>
+                    }
+
+                    <MudSpacer />
+
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.PlaylistAddCheck"
+                               Disabled="@(isBusy || !preview.CanApply || !preview.WouldChangeAnything)"
+                               OnClick="@Apply">
+                        @ApplyLabel()
+                    </MudButton>
+                </div>
+
+                @if (preview.CanApply && !preview.WouldChangeAnything)
+                {
+                    @* Re-uploading the same file is the normal way to check a load worked,
+                       so this is a success message, not a warning. *@
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+                        Every row in this file is already configured exactly as it reads. There
+                        is nothing to apply.
+                    </MudAlert>
+                }
+
+                <MudTable Items="@preview.Items" Dense="true" Hover="true" Elevation="0" Bordered="true"
+                          T="ImportPlanItem" RowsPerPage="25" Filter="@FilterItem">
+                    <ToolBarContent>
+                        <MudSwitch T="bool" @bind-Value="onlyChanges" Color="Color.Primary"
+                                   Label="Only rows that change something" />
+                    </ToolBarContent>
+                    <HeaderContent>
+                        <MudTh Style="width:1%; white-space:nowrap">Line</MudTh>
+                        <MudTh>Customer</MudTh>
+                        <MudTh>Ship-to</MudTh>
+                        <MudTh>Site</MudTh>
+                        <MudTh>Document</MudTh>
+                        <MudTh>Recipient</MudTh>
+                        <MudTh>Effect</MudTh>
+                    </HeaderContent>
+                    <RowTemplate Context="item">
+                        <MudTd DataLabel="Line">@item.Row.LineNumber</MudTd>
+                        <MudTd DataLabel="Customer">@item.Row.Scope.CustNum</MudTd>
+                        <MudTd DataLabel="Ship-to">@(item.Row.Scope.CustSeq?.ToString() ?? "all")</MudTd>
+                        <MudTd DataLabel="Site">
+                            @(string.IsNullOrWhiteSpace(item.Row.Scope.SiteRef) ? "all" : item.Row.Scope.SiteRef)
+                        </MudTd>
+
+                        <MudTd DataLabel="Document">
+                            @if (item.Row.DocumentCode is null)
+                            {
+                                <MudText Typo="Typo.caption">every document</MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.body2">@item.Row.DocumentName</MudText>
+                                <MudText Typo="Typo.caption">
+                                    @item.Row.DocumentCode · @(item.Row.IsRequired ? "required" : "optional")
+                                </MudText>
+                            }
+                        </MudTd>
+
+                        <MudTd DataLabel="Recipient">
+                            @if (item.Row.Email is null)
+                            {
+                                <MudText Typo="Typo.caption">—</MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.body2">@item.Row.Email</MudText>
+                                <MudText Typo="Typo.caption">
+                                    @item.Row.RecipientType@(item.Row.ContactName is null ? "" : $" · {item.Row.ContactName}")
+                                </MudText>
+                            }
+                        </MudTd>
+
+                        <MudTd DataLabel="Effect">
+                            <div class="d-flex flex-wrap align-center" style="gap:4px;">
+                                @if (item.Requirement != ImportChange.None)
+                                {
+                                    <MudChip T="string" Class="ma-0" Size="Size.Small"
+                                             Color="@ChangeColour(item.Requirement)"
+                                             Variant="@ChangeVariant(item.Requirement)">
+                                        document @ChangeLabel(item.Requirement)
+                                    </MudChip>
+                                }
+                                @if (item.Recipient != ImportChange.None)
+                                {
+                                    <MudChip T="string" Class="ma-0" Size="Size.Small"
+                                             Color="@ChangeColour(item.Recipient)"
+                                             Variant="@ChangeVariant(item.Recipient)">
+                                        recipient @ChangeLabel(item.Recipient)
+                                    </MudChip>
+                                }
+                            </div>
+                        </MudTd>
+                    </RowTemplate>
+                    <PagerContent>
+                        <MudTablePager PageSizeOptions="@(new[] { 25, 50, 100 })"
+                                       InfoFormat="{first_item}-{last_item} of {all_items}" />
+                    </PagerContent>
+                </MudTable>
+            </MudPaper>
+        }
     }
 
-    @if (preview.Items.Count > 0)
-    {
-        <MudPaper Class="pa-4" Elevation="1">
-            <div class="d-flex flex-wrap align-center mb-3" style="gap:12px;">
-                <MudText Typo="Typo.subtitle1">
-                    @(preview.CanApply ? "Ready to apply" : "Rows that parsed")
+    <MudPaper Class="pa-4 mt-4" Elevation="1">
+        <MudText Typo="Typo.subtitle1" Class="mb-1">Recent imports</MudText>
+        <MudText Typo="Typo.caption" Class="d-block mb-3">
+            Undo puts back what each row held before the file was applied. Rows changed since -
+            on the Customer Requirements tab, by Remove, or by a later import - are left as they
+            are and listed, so a later change is never overwritten. Imports applied before undo
+            existed are not listed.
+        </MudText>
+
+        @if (history is null)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+        }
+        else if (history.Count == 0)
+        {
+            <MudText Typo="Typo.body2">No imports yet.</MudText>
+        }
+        else
+        {
+            <MudTable Items="@history" Dense="true" Elevation="0" Bordered="true" T="ImportBatchSummary">
+                <HeaderContent>
+                    <MudTh>Imported</MudTh>
+                    <MudTh>By</MudTh>
+                    <MudTh>File</MudTh>
+                    <MudTh>Changes</MudTh>
+                    <MudTh Style="width:1%; white-space:nowrap"></MudTh>
+                </HeaderContent>
+                <RowTemplate Context="batch">
+                    <MudTd DataLabel="Imported">@batch.ImportedOn.ToLocalTime().ToString("d MMM yyyy HH:mm")</MudTd>
+                    <MudTd DataLabel="By">@batch.ImportedBy</MudTd>
+                    <MudTd DataLabel="File">@(batch.FileName ?? "—")</MudTd>
+                    <MudTd DataLabel="Changes">
+                        <MudText Typo="Typo.body2">
+                            @batch.RequirementChanges document@(batch.RequirementChanges == 1 ? "" : "s"),
+                            @batch.RecipientChanges recipient@(batch.RecipientChanges == 1 ? "" : "s")
+                        </MudText>
+                        <MudText Typo="Typo.caption">
+                            across @batch.Scopes scope@(batch.Scopes == 1 ? "" : "s")
+                        </MudText>
+                    </MudTd>
+                    <MudTd>
+                        @if (batch.IsUndone)
+                        {
+                            <MudText Typo="Typo.caption" Style="white-space:nowrap">
+                                Undone by @batch.UndoneBy<br />
+                                @batch.UndoneOn!.Value.ToLocalTime().ToString("d MMM yyyy HH:mm")
+                            </MudText>
+                        }
+                        else
+                        {
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Undo"
+                                       Disabled="@isBusy"
+                                       OnClick="@(() => BeginUndo(batch))">
+                                Undo
+                            </MudButton>
+                        }
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    </MudPaper>
+
+    <MudDialog @bind-Visible="undoOpen"
+               Options="@(new DialogOptions { CloseButton = true, MaxWidth = MaxWidth.Small, FullWidth = true })">
+        <TitleContent>
+            <MudText Typo="Typo.h6">Undo this import?</MudText>
+        </TitleContent>
+        <DialogContent>
+            @if (undoPreview is null)
+            {
+                <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+            }
+            else
+            {
+                <MudText Typo="Typo.body1" Class="mb-3">
+                    <strong>@(undoPreview.Batch.FileName ?? "Import")</strong>,
+                    applied by @undoPreview.Batch.ImportedBy on
+                    @undoPreview.Batch.ImportedOn.ToLocalTime().ToString("d MMM yyyy HH:mm")
                 </MudText>
 
-                <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Default">
-                    @preview.LinesRead line@(preview.LinesRead == 1 ? "" : "s") ·
-                    @preview.Scopes scope@(preview.Scopes == 1 ? "" : "s")
-                </MudChip>
-
-                @if (preview.RequirementsCreated > 0)
+                @if (undoPreview.Blocked is not null)
                 {
-                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Success">
-                        @preview.RequirementsCreated document@(preview.RequirementsCreated == 1 ? "" : "s") to add
-                    </MudChip>
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@undoPreview.Blocked</MudAlert>
                 }
-                @if (preview.RequirementsUpdated > 0)
+                else
                 {
-                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Warning">
-                        @preview.RequirementsUpdated to update
-                    </MudChip>
-                }
-                @if (preview.RecipientsCreated + preview.RecipientsReactivated > 0)
-                {
-                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Info">
-                        @(preview.RecipientsCreated + preview.RecipientsReactivated) recipient change@(preview.RecipientsCreated + preview.RecipientsReactivated == 1 ? "" : "s")
-                    </MudChip>
-                }
-                @if (preview.Unchanged > 0)
-                {
-                    <MudChip T="string" Class="ma-0" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
-                        @preview.Unchanged already configured
-                    </MudChip>
+                    <MudText Typo="Typo.body2" Class="mb-3">
+                        <strong>@undoPreview.Reverted</strong> change@(undoPreview.Reverted == 1 ? "" : "s")
+                        will be put back as @(undoPreview.Reverted == 1 ? "it was" : "they were") before the file.
+                        Documents and recipients the file added are deactivated; nothing is deleted.
+                    </MudText>
                 }
 
-                <MudSpacer />
+                @if (undoPreview.Skipped.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+                        @undoPreview.Skipped.Count row@(undoPreview.Skipped.Count == 1 ? " was" : "s were")
+                        changed after the import and will be left as @(undoPreview.Skipped.Count == 1 ? "it is" : "they are").
+                        Check @(undoPreview.Skipped.Count == 1 ? "it" : "them") on the Customer Requirements tab.
+                    </MudAlert>
 
-                <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                           StartIcon="@Icons.Material.Filled.PlaylistAddCheck"
-                           Disabled="@(isBusy || !preview.CanApply || !preview.WouldChangeAnything)"
-                           OnClick="@Apply">
-                    @ApplyLabel()
-                </MudButton>
-            </div>
-
-            @if (preview.CanApply && !preview.WouldChangeAnything)
-            {
-                @* Re-uploading the same file is the normal way to check a load worked,
-                   so this is a success message, not a warning. *@
-                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
-                    Every row in this file is already configured exactly as it reads. There
-                    is nothing to apply.
-                </MudAlert>
+                    <div style="max-height:220px; overflow-y:auto;">
+                        @foreach (UndoSkip skip in undoPreview.Skipped)
+                        {
+                            <MudText Typo="Typo.body2">@skip.Description</MudText>
+                            <MudText Typo="Typo.caption" Class="d-block mb-1">
+                                changed by @(skip.ChangedBy ?? "unknown")@(skip.ChangedOn is DateTime on ? $" on {on.ToLocalTime():d MMM yyyy HH:mm}" : "")
+                            </MudText>
+                        }
+                    </div>
+                }
             }
-
-            <MudTable Items="@preview.Items" Dense="true" Hover="true" Elevation="0" Bordered="true"
-                      T="ImportPlanItem" RowsPerPage="25" Filter="@FilterItem">
-                <ToolBarContent>
-                    <MudSwitch T="bool" @bind-Value="onlyChanges" Color="Color.Primary"
-                               Label="Only rows that change something" />
-                </ToolBarContent>
-                <HeaderContent>
-                    <MudTh Style="width:1%; white-space:nowrap">Line</MudTh>
-                    <MudTh>Customer</MudTh>
-                    <MudTh>Ship-to</MudTh>
-                    <MudTh>Site</MudTh>
-                    <MudTh>Document</MudTh>
-                    <MudTh>Recipient</MudTh>
-                    <MudTh>Effect</MudTh>
-                </HeaderContent>
-                <RowTemplate Context="item">
-                    <MudTd DataLabel="Line">@item.Row.LineNumber</MudTd>
-                    <MudTd DataLabel="Customer">@item.Row.Scope.CustNum</MudTd>
-                    <MudTd DataLabel="Ship-to">@(item.Row.Scope.CustSeq?.ToString() ?? "all")</MudTd>
-                    <MudTd DataLabel="Site">
-                        @(string.IsNullOrWhiteSpace(item.Row.Scope.SiteRef) ? "all" : item.Row.Scope.SiteRef)
-                    </MudTd>
-
-                    <MudTd DataLabel="Document">
-                        @if (item.Row.DocumentCode is null)
-                        {
-                            <MudText Typo="Typo.caption">every document</MudText>
-                        }
-                        else
-                        {
-                            <MudText Typo="Typo.body2">@item.Row.DocumentName</MudText>
-                            <MudText Typo="Typo.caption">
-                                @item.Row.DocumentCode · @(item.Row.IsRequired ? "required" : "optional")
-                            </MudText>
-                        }
-                    </MudTd>
-
-                    <MudTd DataLabel="Recipient">
-                        @if (item.Row.Email is null)
-                        {
-                            <MudText Typo="Typo.caption">—</MudText>
-                        }
-                        else
-                        {
-                            <MudText Typo="Typo.body2">@item.Row.Email</MudText>
-                            <MudText Typo="Typo.caption">
-                                @item.Row.RecipientType@(item.Row.ContactName is null ? "" : $" · {item.Row.ContactName}")
-                            </MudText>
-                        }
-                    </MudTd>
-
-                    <MudTd DataLabel="Effect">
-                        <div class="d-flex flex-wrap align-center" style="gap:4px;">
-                            @if (item.Requirement != ImportChange.None)
-                            {
-                                <MudChip T="string" Class="ma-0" Size="Size.Small"
-                                         Color="@ChangeColour(item.Requirement)"
-                                         Variant="@ChangeVariant(item.Requirement)">
-                                    document @ChangeLabel(item.Requirement)
-                                </MudChip>
-                            }
-                            @if (item.Recipient != ImportChange.None)
-                            {
-                                <MudChip T="string" Class="ma-0" Size="Size.Small"
-                                         Color="@ChangeColour(item.Recipient)"
-                                         Variant="@ChangeVariant(item.Recipient)">
-                                    recipient @ChangeLabel(item.Recipient)
-                                </MudChip>
-                            }
-                        </div>
-                    </MudTd>
-                </RowTemplate>
-                <PagerContent>
-                    <MudTablePager PageSizeOptions="@(new[] { 25, 50, 100 })"
-                                   InfoFormat="{first_item}-{last_item} of {all_items}" />
-                </PagerContent>
-            </MudTable>
-        </MudPaper>
-    }
+        </DialogContent>
+        <DialogActions>
+            <MudButton OnClick="@CancelUndo">Cancel</MudButton>
+            <MudButton Color="Color.Error" Variant="Variant.Filled"
+                       StartIcon="@Icons.Material.Filled.Undo"
+                       Disabled="@(isBusy || undoPreview is null || !undoPreview.CanUndo)"
+                       OnClick="@CommitUndo">
+                Yes, undo it
+            </MudButton>
+        </DialogActions>
+    </MudDialog>
 }
 
 @code {
@@ -270,6 +425,46 @@
     private string? fileName;
     private bool isBusy;
     private bool onlyChanges;
+
+    private IReadOnlyList<ImportBatchSummary>? history;
+    private bool undoOpen;
+    private int? undoBatchId;
+    private UndoPreview? undoPreview;
+
+    private bool isAdmin;
+
+    protected override async Task OnInitializedAsync()
+    {
+        isAdmin = await IsAdminAsync();
+
+        if (isAdmin)
+        {
+            await LoadHistoryAsync();
+        }
+    }
+
+    /// <summary>
+    /// Asked afresh on every write. A Blazor circuit can stay open for hours, and the
+    /// answer when the tab opened is not necessarily the answer now.
+    /// </summary>
+    private async Task<bool> IsAdminAsync()
+    {
+        AuthenticationState state = await AuthState.GetAuthenticationStateAsync();
+        AuthorizationResult result = await Authorization.AuthorizeAsync(state.User, "Admin");
+        return result.Succeeded;
+    }
+
+    private async Task<bool> RefuseUnlessAdminAsync(string action)
+    {
+        if (await IsAdminAsync())
+        {
+            return false;
+        }
+
+        Logger.LogWarning("Refused {Action} for {User}: not in the Admin policy.", action, await UserAsync());
+        Snackbar.Add("Only Hermes administrators can do that.", Severity.Error);
+        return true;
+    }
 
     private bool FilterItem(ImportPlanItem item) => !onlyChanges || !item.ChangesNothing;
 
@@ -314,7 +509,7 @@
 
     private async Task LoadPreview(IBrowserFile? file)
     {
-        if (file is null)
+        if (file is null || await RefuseUnlessAdminAsync("import preview"))
         {
             return;
         }
@@ -360,7 +555,7 @@
 
     private async Task Apply()
     {
-        if (preview is null || !preview.CanApply)
+        if (preview is null || !preview.CanApply || await RefuseUnlessAdminAsync("import apply"))
         {
             return;
         }
@@ -369,13 +564,14 @@
 
         try
         {
-            outcome = await Import.ApplyAsync(preview, await UserAsync());
+            outcome = await Import.ApplyAsync(preview, await UserAsync(), fileName);
 
             Snackbar.Add("Configuration imported.", Severity.Success);
 
             // Re-preview the same rows so the table now reads "unchanged" throughout,
             // which is the honest picture after applying and proves it landed.
             preview = null;
+            await LoadHistoryAsync();
             await Changed.InvokeAsync();
         }
         catch (InvalidOperationException ex)
@@ -388,6 +584,91 @@
         {
             Logger.LogError(ex, "Import failed.");
             Snackbar.Add("The import failed and nothing was saved. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+
+    private async Task LoadHistoryAsync()
+    {
+        try
+        {
+            history = await Import.ListImportsAsync();
+        }
+        catch (Exception ex)
+        {
+            // The list is a convenience beside the import; losing it must not take the
+            // upload down with it.
+            Logger.LogError(ex, "Could not load the import history.");
+            history = [];
+        }
+    }
+
+    private async Task BeginUndo(ImportBatchSummary batch)
+    {
+        if (await RefuseUnlessAdminAsync("undo preview"))
+        {
+            return;
+        }
+
+        undoBatchId = batch.Id;
+        undoPreview = null;
+        undoOpen = true;
+
+        try
+        {
+            undoPreview = await Import.PreviewUndoAsync(batch.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not preview undoing import {BatchId}.", batch.Id);
+            Snackbar.Add("That import could not be read. The error has been logged.", Severity.Error);
+            CancelUndo();
+        }
+    }
+
+    private void CancelUndo()
+    {
+        undoOpen = false;
+        undoBatchId = null;
+        undoPreview = null;
+    }
+
+    private async Task CommitUndo()
+    {
+        if (undoBatchId is not int batchId || await RefuseUnlessAdminAsync("import undo"))
+        {
+            return;
+        }
+
+        isBusy = true;
+
+        try
+        {
+            UndoOutcome result = await Import.UndoAsync(batchId, await UserAsync());
+
+            Snackbar.Add(
+                $"Import undone: {result.Reverted} change(s) put back"
+                + (result.Skipped.Count > 0 ? $", {result.Skipped.Count} left as they were." : "."),
+                result.Skipped.Count > 0 ? Severity.Warning : Severity.Success);
+
+            CancelUndo();
+            outcome = null;
+            await LoadHistoryAsync();
+            await Changed.InvokeAsync();
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Already undone, or blocked by the required-document rule. The message says which.
+            Logger.LogWarning(ex, "Import {BatchId} could not be undone.", batchId);
+            Snackbar.Add(ex.Message, Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Undoing import {BatchId} failed.", batchId);
+            Snackbar.Add("The undo failed and nothing was changed. The error has been logged.", Severity.Error);
         }
         finally
         {

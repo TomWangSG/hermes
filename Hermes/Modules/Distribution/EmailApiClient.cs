@@ -37,7 +37,8 @@ public sealed class EmailOptions
 
     /// <summary>
     /// When set, every message is sent here instead of to the configured contacts.
-    /// Honoured only in Local and Development - see <see cref="DistributionOptions"/>.
+    /// Honoured only in Local, Development and Testing, and required on Testing - see
+    /// <see cref="EmailRedirectPolicy"/>.
     /// </summary>
     public string? RedirectAllTo { get; set; }
 }

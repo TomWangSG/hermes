@@ -1,7 +1,7 @@
 namespace Hermes.EFModels;
 
 /// <summary>
-/// Entities mapped to the tables created by <c>SQL\v1.0\Hermes - Create Tables.sql</c>.
+/// Entities mapped to the tables created by <c>SQL\Hermes - 1 - App Database.sql</c>.
 /// </summary>
 /// <remarks>
 /// The schema is owned by those scripts, not by EF migrations, matching how SDSFinder and
@@ -18,6 +18,14 @@ public class DocumentType
     public string? TypicalSource { get; set; }
     public string? AcquisitionMethod { get; set; }
     public string? AllowedExtensions { get; set; }
+
+    /// <summary>
+    /// Piyovi <c>documentType</c> values that may be filed as this type, comma separated,
+    /// or null for none. Data rather than code so an administrator can start pulling a
+    /// type from Piyovi - or stop - without a release.
+    /// </summary>
+    public string? PiyoviDocumentTypes { get; set; }
+
     public int SortOrder { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedOn { get; set; }
@@ -275,7 +283,10 @@ public class ShipmentDocument
     public long FileSizeBytes { get; set; }
     public string? ContentHash { get; set; }
 
-    /// <summary><c>Uploaded</c> or <c>Generated</c>. Always Uploaded in version one.</summary>
+    /// <summary>
+    /// <c>Uploaded</c> when a person supplied the file, <c>Generated</c> when Hermes
+    /// retrieved it from <see cref="SourceSystem"/>.
+    /// </summary>
     public string Source { get; set; } = DocumentSource.Uploaded;
 
     public string? SourceSystem { get; set; }
@@ -522,4 +533,141 @@ public static class AuditActor
 {
     /// <summary>Anything not initiated by a person - a sync, a retry, a scheduled task.</summary>
     public const string System = "System";
+}
+
+/// <summary>
+/// An operator-editable setting, held per environment because the database is.
+/// </summary>
+/// <remarks>
+/// For values a person changes while the application is running, which is a different
+/// thing from configuration. appsettings and the app pool environment hold what an
+/// environment IS - its database, its Syteline instance, its mail host - and changing
+/// those is a deployment. This table holds what someone decides from the Admin screen
+/// without one.
+///
+/// Deliberately a narrow key/value table and not a general bag: every key is declared in
+/// <see cref="AppSettingKey"/>, so what exists is greppable rather than discovered by
+/// reading the data.
+/// </remarks>
+public class AppSetting
+{
+    public string SettingKey { get; set; } = default!;
+
+    /// <summary>Null means "not set" - the caller falls back to configuration.</summary>
+    public string? SettingValue { get; set; }
+
+    public DateTime ModifiedOn { get; set; }
+    public string ModifiedBy { get; set; } = default!;
+}
+
+/// <summary>The keys <see cref="AppSetting"/> is allowed to hold.</summary>
+public static class AppSettingKey
+{
+    /// <summary>
+    /// Mailbox every outgoing message is diverted to, overriding Email:RedirectAllTo.
+    /// </summary>
+    /// <remarks>
+    /// Honoured only in Local and Development, enforced in DistributionService rather than
+    /// here - a redirect that reached a deployed environment would quietly divert every
+    /// customer's documents to one inbox.
+    /// </remarks>
+    public const string EmailRedirectAllTo = "Email:RedirectAllTo";
+}
+
+/// <summary>
+/// One page shown, or one use of a feature that leaves no other trace. Feeds the visit
+/// figures on Admin &gt; Metrics.
+/// </summary>
+/// <remarks>
+/// Shipment figures on that tab come from the shipment tables, so sending a packet or
+/// uploading a document needs no event here - recording it twice would invite the two
+/// counts to disagree.
+/// </remarks>
+public class UsageEvent
+{
+    public long Id { get; set; }
+    public DateTime OccurredOn { get; set; }
+
+    /// <summary>The Windows account, e.g. HQ_Security\jsmith.</summary>
+    public string UserName { get; set; } = default!;
+
+    /// <summary>The visit: one Blazor circuit, from opening Hermes in a tab to closing it.</summary>
+    public Guid VisitId { get; set; }
+
+    /// <summary>One of <see cref="UsageEventType"/>.</summary>
+    public string EventType { get; set; } = default!;
+
+    /// <summary>A page path with ids folded out (/shipment/{id}), or a feature name.</summary>
+    public string Name { get; set; } = default!;
+}
+
+/// <summary>The values <c>CK_UsageEvent_EventType</c> permits.</summary>
+public static class UsageEventType
+{
+    public const string PageView = "PageView";
+    public const string Feature = "Feature";
+}
+
+/// <summary>
+/// One applied bulk import file, and the journal that lets it be undone.
+/// </summary>
+/// <remarks>
+/// Only files that changed something are recorded. Undo marks the batch rather than
+/// deleting it, so the history keeps showing what was loaded and who took it back.
+/// </remarks>
+public class ImportBatch
+{
+    public int Id { get; set; }
+
+    /// <summary>As the browser reported it. Null when the caller did not say.</summary>
+    public string? FileName { get; set; }
+
+    /// <summary>
+    /// UTC, to the millisecond. Every row the import wrote carries exactly this value as
+    /// its CreatedOn or ModifiedOn, which is how undo tells an untouched row from one
+    /// changed since.
+    /// </summary>
+    public DateTime ImportedOn { get; set; }
+
+    public string ImportedBy { get; set; } = default!;
+    public int Scopes { get; set; }
+    public DateTime? UndoneOn { get; set; }
+    public string? UndoneBy { get; set; }
+
+    public List<ImportBatchChange> Changes { get; set; } = [];
+}
+
+/// <summary>
+/// One row an import created or changed, with what it held before, so undo can put it back.
+/// </summary>
+/// <remarks>
+/// Exactly one of <see cref="RequirementId"/> and <see cref="ContactId"/> is set
+/// (<c>CK_ImportBatchChange_OneTarget</c>). The Previous columns are null for a row
+/// the import created - there was no earlier state to return to.
+/// </remarks>
+public class ImportBatchChange
+{
+    public int Id { get; set; }
+    public int ImportBatchId { get; set; }
+    public int? RequirementId { get; set; }
+    public int? ContactId { get; set; }
+
+    /// <summary>One of <see cref="ImportBatchChangeType"/>.</summary>
+    public string Change { get; set; } = default!;
+
+    public bool? PreviousIsActive { get; set; }
+    public bool? PreviousIsRequired { get; set; }
+    public string? PreviousRecipientType { get; set; }
+    public string? PreviousContactName { get; set; }
+
+    public CustomerDocumentRequirement? Requirement { get; set; }
+    public CustomerContact? Contact { get; set; }
+}
+
+/// <summary>The values <c>CK_ImportBatchChange_Change</c> permits.</summary>
+public static class ImportBatchChangeType
+{
+    public const string Created = "Created";
+    public const string Updated = "Updated";
+    public const string Reactivated = "Reactivated";
 }

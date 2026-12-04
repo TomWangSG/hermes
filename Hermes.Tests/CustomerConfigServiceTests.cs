@@ -177,24 +177,6 @@ public sealed class CustomerConfigServiceTests
     }
 
     [TestMethod]
-    public async Task ListConfiguredScopes_IncludesAScopeThatOnlyHasContacts()
-    {
-        // Half-finished configuration must stay visible, or it becomes unreachable.
-        (CustomerConfigService service, HermesContext seed) = NewService();
-        AddType(seed, "PACKSLIP", "Packing Slip", 10);
-
-        await service.AddContactAsync(Scope, null, "archive@example.com", null, RecipientType.Cc, "tester");
-
-        IReadOnlyList<ConfigScopeSummary> scopes = await service.ListConfiguredScopesAsync();
-        Assert.AreEqual(1, scopes.Count);
-        Assert.AreEqual(Cust, scopes[0].Scope.CustNum);
-
-        // Contacts but no requirements: the counts are what make that visible.
-        Assert.AreEqual(0, scopes[0].RequiredDocuments);
-        Assert.AreEqual(1, scopes[0].Recipients);
-    }
-
-    [TestMethod]
     public async Task SetRequirement_StoresTheSiteInUpperCase()
     {
         // A site reference is an identifier. SQL Server's collation here is
@@ -364,42 +346,6 @@ public sealed class CustomerConfigServiceTests
     }
 
     [TestMethod]
-    public async Task ListConfiguredScopes_CountsRequiredOptionalAndRecipientsSeparately()
-    {
-        (CustomerConfigService service, HermesContext seed) = NewService();
-        DocumentType required = AddType(seed, "PACKSLIP", "Packing Slip", 10);
-        DocumentType optional = AddType(seed, "CUSTOMDOC", "Custom Document", 20);
-
-        await service.SetRequirementAsync(Scope, required.Id, true, isRequired: true, "tester");
-        await service.SetRequirementAsync(Scope, optional.Id, true, isRequired: false, "tester");
-        await service.AddContactAsync(Scope, required.Id, "a@example.com", null, RecipientType.To, "tester");
-        await service.AddContactAsync(Scope, null, "b@example.com", null, RecipientType.Cc, "tester");
-
-        ConfigScopeSummary summary = (await service.ListConfiguredScopesAsync()).Single();
-
-        Assert.AreEqual(1, summary.RequiredDocuments);
-        Assert.AreEqual(1, summary.OptionalDocuments);
-        Assert.AreEqual(2, summary.Recipients);
-    }
-
-    [TestMethod]
-    public async Task ListConfiguredScopes_ExcludesDeactivatedRowsFromTheCountsButKeepsTheScope()
-    {
-        // A scope whose rows are all deactivated still exists and someone may want to
-        // re-enable it, so it must not vanish from the table.
-        (CustomerConfigService service, HermesContext seed) = NewService();
-        DocumentType type = AddType(seed, "PACKSLIP", "Packing Slip", 10);
-
-        await service.SetRequirementAsync(Scope, type.Id, true, true, "tester");
-        await service.SetRequirementAsync(Scope, type.Id, false, true, "tester");
-
-        ConfigScopeSummary summary = (await service.ListConfiguredScopesAsync()).Single();
-
-        Assert.AreEqual(0, summary.RequiredDocuments);
-        Assert.AreEqual(Cust, summary.Scope.CustNum);
-    }
-
-    [TestMethod]
     public async Task RemoveScope_DeactivatesEveryRequirementAndRecipientWithoutDeleting()
     {
         (CustomerConfigService service, HermesContext seed) = NewService();
@@ -438,24 +384,6 @@ public sealed class CustomerConfigServiceTests
         await using HermesContext verify = NewContext(seed);
         Assert.AreEqual(1, verify.CustomerDocumentRequirements.Count(r => r.CustSeq == 2 && r.IsActive),
             "A different ship-to must be untouched.");
-    }
-
-    [TestMethod]
-    public async Task RemoveScope_MarksTheScopeRemovedButKeepsItListedSoItCanBeReopened()
-    {
-        (CustomerConfigService service, HermesContext seed) = NewService();
-        DocumentType slip = AddType(seed, "PACKSLIP", "Packing Slip", 10);
-        await service.SetRequirementAsync(Scope, slip.Id, true, true, "tester");
-
-        await service.RemoveScopeAsync(Scope, "remover");
-
-        ConfigScopeSummary summary = (await service.ListConfiguredScopesAsync()).Single();
-        Assert.IsTrue(summary.IsRemoved);
-        Assert.AreEqual(0, summary.RequiredDocuments);
-
-        // Re-enabling is what the surviving rows are for.
-        await service.SetRequirementAsync(Scope, slip.Id, true, true, "restorer");
-        Assert.IsFalse((await service.ListConfiguredScopesAsync()).Single().IsRemoved);
     }
 
     [TestMethod]

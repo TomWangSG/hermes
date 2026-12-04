@@ -1,0 +1,198 @@
+@using Hermes.EFModels
+@using Hermes.Modules.Distribution
+@using Hermes.Modules.Services
+
+@inject IAppSettingService Settings
+@inject IDistributionService Distribution
+@inject IWebHostEnvironment Environment
+@inject AuthenticationStateProvider Auth
+@inject ISnackbar Snackbar
+@inject ILogger<TestEmailAdmin> Logger
+
+@*
+    Where test mail goes.
+
+    Only meaningful in Local, Development and Testing: DistributionService refuses to
+    redirect anywhere else - see EmailRedirectPolicy - so on Staging and Production this
+    screen says so rather than offering a
+    control that would do nothing. The guard that matters is the one in the service - this
+    one only decides what to render.
+*@
+
+<MudText Typo="Typo.h6" Class="mb-1">Test email recipient</MudText>
+
+@if (!RedirectPossible)
+{
+    <MudAlert Severity="Severity.Normal" Dense="true" Class="mt-3">
+        <b>@Environment.EnvironmentName</b> sends to the real recipients configured for each
+        customer. Redirection is only available in Local, Development and Testing, so there
+        is nothing to set here.
+    </MudAlert>
+}
+else
+{
+    <MudText Typo="Typo.body2" Class="mb-4 mud-text-secondary">
+        Every message is diverted to this mailbox instead of the customer's contacts. Leave
+        it empty to fall back to the address configured for this environment.
+    </MudText>
+
+    <MudGrid>
+        <MudItem xs="12" md="6">
+            <MudTextField @bind-Value="address"
+                          Label="Send all test email to"
+                          Placeholder="@(configured ?? (RedirectRequired ? "nobody - sends refused" : "nobody - redirection off"))"
+                          Variant="Variant.Outlined"
+                          Immediate="true"
+                          Error="@(!string.IsNullOrWhiteSpace(address) && !LooksLikeEmail(address))"
+                          ErrorText="That does not look like an email address."
+                          HelperText="@HelperText"
+                          Disabled="@saving" />
+        </MudItem>
+
+        <MudItem xs="12" md="6" Class="d-flex align-center">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Save"
+                       Disabled="@(saving || !CanSave)"
+                       OnClick="@Save">
+                Save
+            </MudButton>
+
+            @if (stored is not null)
+            {
+                <MudButton Variant="Variant.Text" Class="ml-2"
+                           Disabled="@saving"
+                           OnClick="@Clear">
+                    Use the configured address
+                </MudButton>
+            }
+        </MudItem>
+    </MudGrid>
+
+    @if (effective is string current)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mt-4" Icon="@Icons.Material.Filled.Science">
+            Mail currently goes to <b>@current</b>. No customer receives anything.
+        </MudAlert>
+    }
+    else if (RedirectRequired)
+    {
+        @* Testing refuses to send rather than fall back to the real contacts. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-4">
+            Nothing is set, so <b>@Environment.EnvironmentName</b> will refuse every send until
+            an address is entered here. It never mails the real customer contacts.
+        </MudAlert>
+    }
+    else
+    {
+        @* Worth stating plainly: nothing set anywhere means real contacts get mailed,
+           which on Development is a surprise rather than an obvious consequence. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-4">
+            Nothing is set and no address is configured, so mail goes to the real customer
+            contacts.
+        </MudAlert>
+    }
+}
+
+@code {
+    private string? address;
+    private string? stored;
+    private string? configured;
+    private string? effective;
+    private bool saving;
+
+    private bool RedirectPossible => EmailRedirectPolicy.IsAllowed(Environment);
+
+    private bool RedirectRequired => EmailRedirectPolicy.IsRequired(Environment);
+
+    private bool CanSave =>
+        string.IsNullOrWhiteSpace(address) || LooksLikeEmail(address);
+
+    private string HelperText =>
+        stored is null
+            ? "Not set - using the address configured for this environment."
+            : "Set here, overriding the configured address.";
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (!RedirectPossible)
+        {
+            return;
+        }
+
+        try
+        {
+            stored = await Settings.GetAsync(AppSettingKey.EmailRedirectAllTo);
+            address = stored;
+
+            // What the service would actually use, asked of the service rather than
+            // recomputed here - two copies of that precedence would drift.
+            effective = await Distribution.RedirectingToAsync();
+
+            // Whatever it falls back to once the stored value is out of the way.
+            configured = stored is null ? effective : null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not load the test email recipient.");
+            Snackbar.Add("Could not load the current setting. The error has been logged.", Severity.Error);
+        }
+    }
+
+    private async Task Save()
+    {
+        if (!CanSave)
+        {
+            return;
+        }
+
+        await WriteAsync(address);
+    }
+
+    private async Task Clear() => await WriteAsync(null);
+
+    private async Task WriteAsync(string? value)
+    {
+        saving = true;
+
+        try
+        {
+            await Settings.SetAsync(AppSettingKey.EmailRedirectAllTo, value, await ActorAsync());
+            await LoadAsync();
+
+            Snackbar.Add(
+                string.IsNullOrWhiteSpace(value)
+                    ? "Cleared. Using the address configured for this environment."
+                    : $"Test email now goes to {value.Trim()}.",
+                Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Could not save the test email recipient.");
+            Snackbar.Add("Could not save. The error has been logged.", Severity.Error);
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task<string> ActorAsync()
+    {
+        AuthenticationState state = await Auth.GetAuthenticationStateAsync();
+        return state.User.Identity?.Name ?? AuditActor.System;
+    }
+
+    /// <summary>
+    /// Enough to catch a typo, not an attempt at validating email addresses - EmailAPI
+    /// decides what it will accept, and a stricter rule here would reject things it takes.
+    /// </summary>
+    private static bool LooksLikeEmail(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Contains('@', StringComparison.Ordinal)
+        && value.IndexOf('@', StringComparison.Ordinal) > 0
+        && value.LastIndexOf('.') > value.IndexOf('@', StringComparison.Ordinal) + 1
+        && !value.EndsWith('.')
+        && !value.Any(char.IsWhiteSpace);
+}

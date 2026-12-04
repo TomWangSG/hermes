@@ -80,10 +80,16 @@ else
                 {
                     <MudText Typo="Typo.caption" Class="d-block">@entry.AcquisitionMethod</MudText>
                 }
+                @if (!string.IsNullOrWhiteSpace(entry.PiyoviDocumentTypes))
+                {
+                    <MudText Typo="Typo.caption" Class="d-block">
+                        Pulled from Piyovi: @entry.PiyoviDocumentTypes.Replace(",", ", ")
+                    </MudText>
+                }
             </MudTd>
             <MudTd DataLabel="File types">
-                @* Blank means the application-wide list applies, which is the usual case. *@
-                <MudText Typo="Typo.caption">@(entry.AllowedExtensions ?? "any accepted type")</MudText>
+                @* Blank means no restriction at all, which is the usual case. *@
+                <MudText Typo="Typo.caption">@(entry.AllowedExtensions ?? "any file type")</MudText>
             </MudTd>
             <MudTd DataLabel="In use">
                 <MudText Typo="Typo.caption">
@@ -157,9 +163,28 @@ else
         <MudTextField @bind-Value="draftAcquisition" Label="How it is obtained" Variant="Variant.Outlined"
                       Class="mb-3" />
 
-        <MudTextField @bind-Value="draftExtensions" Label="Accepted file types" Variant="Variant.Outlined"
-                      HelperText="Leave blank to accept anything the application allows. A list here can only narrow that."
+        @* Free text rather than a pick list: Piyovi's vocabulary is its own and grows, and
+           a type it adds later has to be pullable without a Hermes release. *@
+        <MudTextField @bind-Value="draftPiyovi" Label="Pull from Piyovi" Variant="Variant.Outlined"
+                      HelperText="Piyovi document types filed as this one, comma separated - e.g. generic_bol, doc_bol. Blank for none. A type listed on two document types makes the technician choose."
                       Class="mb-3" />
+
+        @* This list is the ONLY file-type restriction Hermes applies, so both ends of it
+           have to read as deliberate rather than unfinished: "All file types" at the top
+           says plainly what an empty box only implied, and the helper text below names
+           whichever of the three states you are looking at. *@
+        <MudSelect T="string" MultiSelection="true" SelectedValues="@draftExtensions"
+                   SelectedValuesChanged="@ExtensionsChanged"
+                   Label="Accepted file types" Variant="Variant.Outlined"
+                   Clearable="true" Dense="true" Class="mb-3"
+                   HelperText="@ExtensionHelp()"
+                   MultiSelectionTextFunc="@ExtensionSummary">
+            <MudSelectItem T="string" Value="@AllTypes">All file types</MudSelectItem>
+            @foreach (string extension in ExtensionOptions())
+            {
+                <MudSelectItem T="string" Value="@extension">@extension</MudSelectItem>
+            }
+        </MudSelect>
 
         <MudNumericField T="int" @bind-Value="draftSortOrder" Label="Sort order" Variant="Variant.Outlined"
                          HelperText="Lower numbers appear first on the checklist." />
@@ -187,11 +212,47 @@ else
     private string? draftDescription;
     private string? draftSource;
     private string? draftAcquisition;
-    private string? draftExtensions;
+    private string? draftPiyovi;
+    private IReadOnlyCollection<string> draftExtensions = [];
     private int draftSortOrder;
 
     private IEnumerable<CatalogEntry> Visible =>
         showInactive ? entries : entries.Where(e => e.IsActive);
+
+    /// <summary>
+    /// The entry standing for "no restriction at all". See <see cref="FileTypeSelection"/>,
+    /// which owns what ticking it does and what it stores.
+    /// </summary>
+    private const string AllTypes = FileTypeSelection.AllTypes;
+
+    /// <summary>
+    /// The menu, plus whatever this type already has stored. Never the sentinel.
+    /// </summary>
+    /// <remarks>
+    /// The second part matters: a list configured before the picker existed, or set when
+    /// the menu was shorter, would otherwise have no item to bind to and would be dropped
+    /// on the next save without anyone choosing to drop it.
+    /// </remarks>
+    private IEnumerable<string> ExtensionOptions() =>
+        Catalog.OfferedExtensions
+            .Concat(draftExtensions)
+            .Where(e => e != AllTypes)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(e => e, StringComparer.OrdinalIgnoreCase);
+
+    private bool AcceptsAnything => FileTypeSelection.AcceptsAnything(draftExtensions);
+
+    private void ExtensionsChanged(IEnumerable<string> values) =>
+        draftExtensions = FileTypeSelection.Reconcile(values, ExtensionOptions(), draftExtensions);
+
+    private string ExtensionSummary(List<string> selected) =>
+        AcceptsAnything ? "All file types" : string.Join(", ", selected);
+
+    private string ExtensionHelp() =>
+        AcceptsAnything
+            ? "Any file type is accepted for this document, including ones not listed here."
+            : $"Only {string.Join(", ", FileTypeSelection.Extensions(draftExtensions))} "
+              + "will be accepted for this document.";
 
     protected override Task OnInitializedAsync() => ReloadAsync();
 
@@ -224,7 +285,8 @@ else
         draftDescription = entry?.Description;
         draftSource = entry?.TypicalSource;
         draftAcquisition = entry?.AcquisitionMethod;
-        draftExtensions = entry?.AllowedExtensions;
+        draftPiyovi = entry?.PiyoviDocumentTypes?.Replace(",", ", ");
+        draftExtensions = FileTypeSelection.FromStored(entry?.AllowedExtensions, Catalog.OfferedExtensions);
 
         // A new type sorts after everything else rather than colliding at zero, which
         // would otherwise bury it among whatever else shares that order.
@@ -257,7 +319,8 @@ else
                 Description = draftDescription,
                 TypicalSource = draftSource,
                 AcquisitionMethod = draftAcquisition,
-                AllowedExtensions = draftExtensions,
+                PiyoviDocumentTypes = draftPiyovi,
+                AllowedExtensions = FileTypeSelection.ToStored(draftExtensions),
                 SortOrder = draftSortOrder
             };
 

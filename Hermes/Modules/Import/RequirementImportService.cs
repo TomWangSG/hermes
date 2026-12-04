@@ -72,6 +72,13 @@ public sealed record ImportPreview
     /// <summary>Total data lines read, including ones that turned out to be in error.</summary>
     public required int LinesRead { get; init; }
 
+    /// <summary>
+    /// Header columns that matched nothing and were skipped. Not an error - workbooks carry
+    /// notes - but shown, because a misspelt Email heading would otherwise import every
+    /// row as a requirement with no recipient and look like it had worked.
+    /// </summary>
+    public IReadOnlyList<string> IgnoredColumns { get; init; } = [];
+
     public bool CanApply => Errors.Count == 0 && Items.Count > 0;
 
     public int RequirementsCreated => Items.Count(i => i.Requirement == ImportChange.Created);
@@ -87,13 +94,15 @@ public sealed record ImportPreview
 }
 
 /// <summary>What an apply actually wrote.</summary>
+/// <param name="BatchId">The journal entry undo works from. Null when nothing changed.</param>
 public sealed record ImportOutcome(
     int RequirementsCreated,
     int RequirementsUpdated,
     int RecipientsCreated,
     int RecipientsReactivated,
     int Unchanged,
-    int Scopes);
+    int Scopes,
+    int? BatchId = null);
 
 public interface IRequirementImportService
 {
@@ -102,15 +111,29 @@ public interface IRequirementImportService
 
     /// <summary>
     /// Applies a previewed file in one transaction. Upsert only: configuration the file
-    /// does not mention is left exactly as it was.
+    /// does not mention is left exactly as it was. Journals every change so the file
+    /// can be undone.
     /// </summary>
-    Task<ImportOutcome> ApplyAsync(ImportPreview preview, string user, CancellationToken ct = default);
+    Task<ImportOutcome> ApplyAsync(
+        ImportPreview preview, string user, string? fileName = null, CancellationToken ct = default);
 
     /// <summary>A template carrying the header row and the live document codes.</summary>
     Task<string> BuildTemplateAsync(CancellationToken ct = default);
+
+    /// <summary>The most recent applied imports, newest first.</summary>
+    Task<IReadOnlyList<ImportBatchSummary>> ListImportsAsync(int take = 20, CancellationToken ct = default);
+
+    /// <summary>What undoing an import would do. Writes nothing.</summary>
+    Task<UndoPreview> PreviewUndoAsync(int batchId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Puts back every row the import changed that nobody has changed since. Rows
+    /// changed since are left as they are and reported.
+    /// </summary>
+    Task<UndoOutcome> UndoAsync(int batchId, string user, CancellationToken ct = default);
 }
 
-public sealed class RequirementImportService(
+public sealed partial class RequirementImportService(
     IDbContextFactory<HermesContext> contextFactory,
     IPacketStatusInvalidator invalidator,
     ILogger<RequirementImportService> logger) : IRequirementImportService
@@ -135,7 +158,7 @@ public sealed class RequirementImportService(
     }
 
     public async Task<ImportOutcome> ApplyAsync(
-        ImportPreview preview, string user, CancellationToken ct = default)
+        ImportPreview preview, string user, string? fileName = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(preview);
 
@@ -147,10 +170,19 @@ public sealed class RequirementImportService(
 
         await using HermesContext context = await contextFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
+        DateTime now = Now();
+
+        ImportBatch batch = new()
+        {
+            FileName = Truncate(fileName, 260),
+            ImportedOn = now,
+            ImportedBy = user
+        };
+
         // Re-plan against current data rather than trusting the preview's verdict. The
         // database may have moved since the file was uploaded, and the preview is only a
         // forecast.
-        ImportPreview plan = await PlanRowsAsync(context, preview.Rows, user, ct).ConfigureAwait(false);
+        ImportPreview plan = await PlanRowsAsync(context, preview.Rows, user, now, batch, ct).ConfigureAwait(false);
 
         if (plan.Errors.Count > 0)
         {
@@ -158,6 +190,16 @@ public sealed class RequirementImportService(
                 $"The configuration changed since this file was previewed: {plan.Errors[0].Message}");
         }
 
+        // A file that changed nothing has nothing to undo, and would only clutter the
+        // history the administrator picks from.
+        if (batch.Changes.Count > 0)
+        {
+            batch.Scopes = plan.Scopes;
+            context.ImportBatches.Add(batch);
+        }
+
+        // One SaveChanges for the configuration and its journal: an import that landed
+        // without the record needed to undo it is exactly what this is here to prevent.
         await context.SaveChangesAsync(ct).ConfigureAwait(false);
 
         // Every customer the file touched, in one call. A bulk load is the change most
@@ -170,12 +212,14 @@ public sealed class RequirementImportService(
         ImportOutcome outcome = new(
             plan.RequirementsCreated, plan.RequirementsUpdated,
             plan.RecipientsCreated, plan.RecipientsReactivated,
-            plan.Unchanged, plan.Scopes);
+            plan.Unchanged, plan.Scopes,
+            batch.Changes.Count > 0 ? batch.Id : null);
 
         logger.LogInformation(
-            "{User} imported customer configuration: {ReqCreated} requirement(s) created, {ReqUpdated} updated, "
-            + "{ConCreated} recipient(s) added, {ConReactivated} reactivated, across {Scopes} scope(s).",
-            user, outcome.RequirementsCreated, outcome.RequirementsUpdated,
+            "{User} imported customer configuration as batch {BatchId}: {ReqCreated} requirement(s) created, "
+            + "{ReqUpdated} updated, {ConCreated} recipient(s) added, {ConReactivated} reactivated, "
+            + "across {Scopes} scope(s).",
+            user, outcome.BatchId, outcome.RequirementsCreated, outcome.RequirementsUpdated,
             outcome.RecipientsCreated, outcome.RecipientsReactivated, outcome.Scopes);
 
         return outcome;
@@ -296,13 +340,15 @@ public sealed class RequirementImportService(
             }
         }
 
-        ImportPreview planned = await PlanRowsAsync(context, rows, user, ct).ConfigureAwait(false);
+        ImportPreview planned = await PlanRowsAsync(context, rows, user, Now(), journal: null, ct)
+            .ConfigureAwait(false);
 
         return planned with
         {
             // Read errors first: they are the ones that have to be fixed in the file.
             Errors = [.. errors, .. planned.Errors],
-            LinesRead = dataRows.Count
+            LinesRead = dataRows.Count,
+            IgnoredColumns = map!.Ignored
         };
 
         static ImportPreview Empty(List<ImportError> errors) => new()
@@ -420,10 +466,12 @@ public sealed class RequirementImportService(
     /// <remarks>
     /// Nothing is saved here. Preview disposes the context; apply calls SaveChanges. That
     /// is deliberate: one body of logic means the preview cannot promise something the
-    /// apply does not do.
+    /// apply does not do. Apply passes a <paramref name="journal"/>, which collects each
+    /// row's state from before it was touched.
     /// </remarks>
     private static async Task<ImportPreview> PlanRowsAsync(
-        HermesContext context, IReadOnlyList<ImportRow> rows, string? user, CancellationToken ct)
+        HermesContext context, IReadOnlyList<ImportRow> rows, string? user, DateTime now,
+        ImportBatch? journal, CancellationToken ct)
     {
         List<ImportPlanItem> items = [];
         List<ImportError> errors = [];
@@ -465,7 +513,6 @@ public sealed class RequirementImportService(
         // belonging to the same customer is already misconfigured.
         Dictionary<(string CustNum, int? CustSeq, string? SiteRef), int> touchedScopes = [];
 
-        DateTime now = DateTime.UtcNow;
         string actor = user ?? "preview";
 
         foreach (ImportRow row in rows)
@@ -502,6 +549,14 @@ public sealed class RequirementImportService(
                     }
                     else
                     {
+                        journal?.Changes.Add(new ImportBatchChange
+                        {
+                            Requirement = requirement,
+                            Change = ImportBatchChangeType.Updated,
+                            PreviousIsActive = requirement.IsActive,
+                            PreviousIsRequired = requirement.IsRequired
+                        });
+
                         // Covers reactivating a requirement someone removed as well as
                         // flipping required/optional; both read as "updated" here.
                         requirement.IsActive = true;
@@ -526,6 +581,12 @@ public sealed class RequirementImportService(
                     };
 
                     context.CustomerDocumentRequirements.Add(created);
+
+                    journal?.Changes.Add(new ImportBatchChange
+                    {
+                        Requirement = created,
+                        Change = ImportBatchChangeType.Created
+                    });
 
                     // Into the dictionary immediately, so a second line for the same
                     // document reports Unchanged rather than trying to create it twice.
@@ -554,6 +615,17 @@ public sealed class RequirementImportService(
                     else
                     {
                         recipientChange = contact.IsActive ? ImportChange.Updated : ImportChange.Reactivated;
+
+                        journal?.Changes.Add(new ImportBatchChange
+                        {
+                            Contact = contact,
+                            Change = contact.IsActive
+                                ? ImportBatchChangeType.Updated
+                                : ImportBatchChangeType.Reactivated,
+                            PreviousIsActive = contact.IsActive,
+                            PreviousRecipientType = contact.RecipientType,
+                            PreviousContactName = contact.ContactName
+                        });
 
                         contact.IsActive = true;
                         contact.RecipientType = row.RecipientType;
@@ -586,6 +658,12 @@ public sealed class RequirementImportService(
                     };
 
                     context.CustomerContacts.Add(created);
+
+                    journal?.Changes.Add(new ImportBatchChange
+                    {
+                        Contact = created,
+                        Change = ImportBatchChangeType.Created
+                    });
                     contacts[key] = created;
                     recipientChange = ImportChange.Created;
                 }
@@ -715,6 +793,20 @@ public sealed class RequirementImportService(
         public static ContactKey For(string custNum, int? custSeq, string? siteRef, int? documentTypeId, string email) =>
             new(custNum.Trim(), custSeq, Blank(siteRef), documentTypeId, email.Trim().ToLowerInvariant());
     }
+
+    /// <summary>
+    /// UTC, cut to the millisecond. The columns are datetime2(3), and undo compares a
+    /// row's stamp with the batch's for equality - a value SQL Server rounded on the way
+    /// in would never match the one held here.
+    /// </summary>
+    private static DateTime Now()
+    {
+        DateTime now = DateTime.UtcNow;
+        return new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+    }
+
+    private static string? Truncate(string? value, int length) =>
+        value is null || value.Length <= length ? value : value[..length];
 
     /// <summary>Blank and whitespace both mean "all sites"; null so lookups match.</summary>
     private static string? Blank(string? siteRef) =>

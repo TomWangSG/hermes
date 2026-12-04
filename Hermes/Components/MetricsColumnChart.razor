@@ -1,0 +1,118 @@
+@using Hermes.Modules.Usage
+
+@*
+    One series over time, so the title names it and there is no legend. Built from plain
+    elements rather than SVG so the hover tooltip is CSS alone: in Blazor Server a mouse
+    event per column would be a round trip to the server for every bar the pointer
+    crosses.
+
+    No total in the header: the tiles above carry totals, and summing points would count
+    a person active on several days more than once.
+*@
+
+<MudPaper Class="pa-4 metrics-card" Elevation="1">
+    <div class="d-flex align-center mb-2">
+        <MudText Typo="Typo.subtitle2" Class="card-title">@Title</MudText>
+        <MudSpacer />
+        <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="@(() => asTable = !asTable)"
+                   aria-pressed="@asTable.ToString().ToLowerInvariant()">
+            @(asTable ? "Show chart" : "Show table")
+        </MudButton>
+    </div>
+
+    @if (asTable)
+    {
+        <div class="table-wrap">
+            <table class="values">
+                <thead><tr><th>Period</th><th class="num">@Title</th><th class="num">Detail</th></tr></thead>
+                <tbody>
+                    @foreach (TrendPoint p in Points)
+                    {
+                        <tr>
+                            <td>@MetricsFormat.Period(p, Granularity)</td>
+                            <td class="num">@Value(p).ToString("N0")</td>
+                            <td class="num">@Detail(p)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else
+    {
+        (int top, int step) = Scale(Points.Count == 0 ? 0 : Points.Max(Value));
+        int labelEvery = Math.Max(1, (int)Math.Ceiling(Points.Count / 6.0));
+
+        <div class="chart" role="img" aria-label="@($"{Title} by {Granularity.ToString().ToLowerInvariant()}. Use Show table for each value.")">
+            <div class="plot">
+                @for (int t = 0; t <= top; t += step)
+                {
+                    <div class="gridline" style="bottom:@Pct(t, top)">
+                        <span class="tick">@Compact(t)</span>
+                    </div>
+                }
+                <div class="columns">
+                    @for (int i = 0; i < Points.Count; i++)
+                    {
+                        TrendPoint p = Points[i];
+                        int v = Value(p);
+                        bool flip = i > Points.Count * 0.6;
+                        <div class="band">
+                            @if (v > 0)
+                            {
+                                <div class="column" style="height:@Pct(v, top)"></div>
+                            }
+                            <div class="tip @(flip ? "flip" : null)" style="bottom:@Pct(v, top)">
+                                <strong>@MetricsFormat.Period(p, Granularity)</strong>
+                                <div><strong>@v.ToString("N0")</strong> @Title.ToLowerInvariant()</div>
+                                <div class="mud-text-secondary">@Detail(p)</div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+            <div class="labels">
+                @for (int i = 0; i < Points.Count; i++)
+                {
+                    <span>@(i % labelEvery == 0 ? AxisLabel(Points[i]) : null)</span>
+                }
+            </div>
+        </div>
+    }
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public string Title { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<TrendPoint> Points { get; set; } = [];
+    [Parameter, EditorRequired] public MetricsGranularity Granularity { get; set; }
+    [Parameter, EditorRequired] public Func<TrendPoint, int> Value { get; set; } = default!;
+    [Parameter, EditorRequired] public Func<TrendPoint, string> Detail { get; set; } = default!;
+
+    private bool asTable;
+
+    /// <summary>A round axis maximum and step: 0, step, 2·step… covering max.</summary>
+    internal static (int Top, int Step) Scale(int max)
+    {
+        if (max <= 0)
+        {
+            return (4, 2);
+        }
+
+        double rough = max / 3.0;
+        double magnitude = Math.Pow(10, Math.Floor(Math.Log10(rough)));
+        int step = new[] { 1, 2, 5, 10 }
+            .Select(f => (int)Math.Max(1, f * magnitude))
+            .First(s => s >= rough);
+        return ((int)Math.Ceiling((double)max / step) * step, step);
+    }
+
+    private static string Pct(int value, int top) =>
+        (100.0 * value / top).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    private static string Compact(int n) =>
+        n >= 1000 ? $"{n / 1000.0:0.#}K" : n.ToString("N0");
+
+    private string AxisLabel(TrendPoint p) => Granularity == MetricsGranularity.Month
+        ? p.PeriodStart.ToString("MMM yyyy")
+        : p.PeriodStart.ToString("MMM d");
+}

@@ -2,6 +2,7 @@
 using Bunit.TestDoubles;
 using Hermes.Components;
 using Hermes.EFModels;
+using Hermes.Modules.Piyovi;
 using Hermes.Modules.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.DependencyInjection;
@@ -33,11 +34,17 @@ public sealed class DocumentChecklistAuthorizationTests : BunitContext
         Services.AddLogging();
 
         Mock<IDocumentService> documents = new();
-        documents.SetupGet(d => d.AllowedExtensions).Returns([".pdf"]);
+        documents.SetupGet(d => d.OfferedExtensions).Returns([".pdf"]);
         documents.SetupGet(d => d.MaxFileBytes).Returns(26_214_400);
 
         Services.AddSingleton(documents.Object);
         Services.AddSingleton(Mock.Of<IRequirementWaiverService>());
+
+        // Available, so the tests below prove the Shipping gate rather than passing
+        // because Piyovi happened not to be configured.
+        Mock<IPiyoviRetrievalService> piyovi = new();
+        piyovi.SetupGet(p => p.IsAvailable).Returns(true);
+        Services.AddSingleton(piyovi.Object);
     }
 
     [TestMethod]
@@ -64,6 +71,8 @@ public sealed class DocumentChecklistAuthorizationTests : BunitContext
             "Nor a remove control.");
         Assert.IsFalse(markup.Contains("not required for this shipment", StringComparison.OrdinalIgnoreCase),
             "Nor the waiver action.");
+        Assert.IsFalse(markup.Contains("Get from Piyovi", StringComparison.OrdinalIgnoreCase),
+            "Nor a way to pull documents from Piyovi - that adds files too.");
 
         StringAssert.Contains(markup, "done by Shipping",
             "And should be told why, rather than left wondering where the buttons went.");
@@ -78,6 +87,7 @@ public sealed class DocumentChecklistAuthorizationTests : BunitContext
         // "Add another", not "Upload": this item already holds a file.
         StringAssert.Contains(markup, "Add another file to Packing Slip");
         StringAssert.Contains(markup, "Drop files here");
+        StringAssert.Contains(markup, "Get from Piyovi");
         StringAssert.Contains(markup, "Replace slip.pdf");
         StringAssert.Contains(markup, "Remove slip.pdf");
         StringAssert.Contains(markup, "Drag files onto a row");

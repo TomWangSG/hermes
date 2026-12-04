@@ -76,16 +76,34 @@ public sealed class DocumentServiceTests
     }
 
     [TestMethod]
-    public async Task Upload_RejectsAnExtensionThatIsNotAllowed()
+    public async Task Upload_AcceptsAnyFileTypeWhereTheDocumentTypeNamesNone()
     {
+        // There is no application-wide whitelist. A shipment carries whatever the
+        // customer, the carrier or the regulator produced, and a central list meant a
+        // document nobody anticipated could not be filed until someone deployed.
         (DocumentService service, HermesContext context) = Build();
         (int packetId, int typeId) = Seed(context);
 
         UploadResult result = await service.UploadAsync(
-            packetId, typeId, "malware.exe", Content("x"), 1, "tester");
+            packetId, typeId, "carrier-export.dat", Content("x"), 1, "tester");
+
+        Assert.IsTrue(result.Ok, result.Error);
+        Assert.AreEqual(".dat", result.Document!.FileExtension);
+    }
+
+    [TestMethod]
+    public async Task Upload_RejectsAnExtensionTheDocumentTypeDoesNotAccept()
+    {
+        // The restriction now lives entirely on the document type - a certificate that
+        // must be a PDF rather than a phone photograph.
+        (DocumentService service, HermesContext context) = Build();
+        (int packetId, int typeId) = Seed(context, acceptedExtensions: ".pdf");
+
+        UploadResult result = await service.UploadAsync(
+            packetId, typeId, "photo.jpg", Content("x"), 1, "tester");
 
         Assert.IsFalse(result.Ok);
-        StringAssert.Contains(result.Error!, ".exe");
+        StringAssert.Contains(result.Error!, ".pdf");
 
         // Nothing must reach disk when validation fails.
         Assert.AreEqual(0, Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length);
@@ -368,7 +386,8 @@ public sealed class DocumentServiceTests
 
     private HermesContext NewContext() => new InMemoryFactory(database).CreateDbContext();
 
-    private static (int PacketId, int TypeId) Seed(HermesContext context)
+    private static (int PacketId, int TypeId) Seed(
+        HermesContext context, string? acceptedExtensions = null)
     {
         DocumentType type = new()
         {
@@ -376,6 +395,7 @@ public sealed class DocumentServiceTests
             Name = "Packing Slip",
             SortOrder = 10,
             IsActive = true,
+            AllowedExtensions = acceptedExtensions,
             CreatedOn = DateTime.UtcNow,
             CreatedBy = "seed"
         };

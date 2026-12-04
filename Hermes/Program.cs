@@ -3,25 +3,43 @@ using Hermes.EFContexts;
 using Hermes.EFModels;
 using Hermes.Modules.Distribution;
 using Hermes.Modules.Import;
+using Hermes.Modules.Piyovi;
 using Hermes.Modules.Services;
 using Hermes.Modules.Storage;
 using Hermes.Modules.Syteline;
+using Hermes.Modules.Usage;
 using Indium.Common.EFContexts;
 using Indium.Common.Modules.Auth;
+using Indium.Piyovi;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 using MudBlazor.Services;
 
 WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
-// Local and Development relax several things below: authorization policies, Syteline
-// options validation, and circuit error detail.
-bool isLocalDev = builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Local");
+// "Local" is a developer's own machine under Kestrel. "Development" is a DEPLOYED
+// environment - APP-DEV, behind IIS Windows authentication - and the two are not
+// interchangeable. Only what genuinely cannot work without IIS may key off isLocal.
+//
+// These were one flag. A deployed Development environment therefore ran with every
+// authorization policy satisfied, options validation skipped, and the whole diagnostics
+// block mapped. That is APP-DEV today, and any server whose app pool is set to
+// Development by mistake: on 2026-10-07 the APP-TEST pool was found storing
+// Development, one recycle away from all three, before it was set back to Testing.
+bool isLocal = builder.Environment.IsEnvironment("Local");
+
+// Error detail is a diagnosability choice rather than a gate, so it stays on for the
+// deployed Development environment as well. Nothing below may use this flag to decide
+// who gets in or what is reachable.
+bool isLocalDev = isLocal || builder.Environment.IsDevelopment();
 
 // CreateBuilder only loads user secrets when the environment is literally
 // "Development". The house convention uses a "Local" environment as well, so wire them
 // up explicitly - otherwise Syteline:Password is set but invisible to the app.
-if (isLocalDev)
+//
+// isLocal, not isLocalDev: CreateBuilder already covers Development, and a deployed
+// server takes its secrets from app pool environment variables.
+if (isLocal)
 {
     builder.Configuration.AddUserSecrets(typeof(Program).Assembly, optional: true);
 }
@@ -72,10 +90,15 @@ builder.Services.AddAuthorization(options =>
             continue;
         }
 
-        if (isLocalDev)
+        if (isLocal)
         {
             // Kestrel supplies no Windows identity, so real group checks would lock a
             // developer out of every screen. ToolMasterBlazor takes the same approach.
+            //
+            // isLocal, NOT isLocalDev. This bypass satisfies every policy including
+            // Admin, and the reason for it - no Windows identity - is true only under
+            // Kestrel. Any environment served by IIS authenticates properly and must be
+            // authorised properly, Development included.
             options.AddPolicy(policy.Key, x => x.RequireAssertion(_ => true));
         }
         else
@@ -103,12 +126,15 @@ OptionsBuilder<SytelineOptions> sytelineOptions = builder.Services.AddOptions<Sy
     .Bind(builder.Configuration.GetSection(SytelineOptions.SectionName))
     .ValidateDataAnnotations();
 
-if (!isLocalDev)
+if (!isLocal)
 {
     // Fail fast on a deployed environment: a missing Syteline password should stop the
     // deployment, not surface as a broken lookup later. Locally the credentials may not
     // exist yet, and the shell has to remain runnable - the client throws a clear error
     // if a lookup is actually attempted.
+    //
+    // Deployed Development is a deployed environment and gets the same fail-fast. It had
+    // been exempt, so a server missing Syteline__Password started and failed later.
     sytelineOptions.ValidateOnStart();
 }
 
@@ -122,7 +148,7 @@ builder.Services.AddHttpClient<ISytelineIdoClient, SytelineIdoClient>((provider,
 
 builder.Services.AddScoped<ISytelineShipmentReader, SytelineShipmentReader>();
 
-// The Hermes application database. Schema is owned by SQL\v1.0\Hermes - Create Tables.sql,
+// The Hermes application database. Schema is owned by SQL\Hermes - 1 - App Database.sql,
 // not by EF migrations, so there is no migration step here and no Migrations folder.
 // A factory rather than a scoped context: in Blazor Server a scoped context lives for the
 // whole circuit and overlapping component operations on one context throw.
@@ -158,6 +184,11 @@ builder.Services.AddScoped<ICustomerConfigService, CustomerConfigService>();
 // seed script. Nothing here deletes - retiring a type deactivates it.
 builder.Services.AddScoped<IDocumentCatalogService, DocumentCatalogService>();
 
+// Operator-editable settings. Scoped and read per call rather than cached: a scope in
+// Blazor Server is the whole circuit, so caching would hold a value an administrator had
+// already changed.
+builder.Services.AddScoped<IAppSettingService, AppSettingService>();
+
 // "Not required for this shipment" - per packet, never per customer.
 builder.Services.AddScoped<IRequirementWaiverService, RequirementWaiverService>();
 
@@ -179,7 +210,7 @@ OptionsBuilder<DocumentStoreOptions> documentStoreOptions = builder.Services
     .Bind(builder.Configuration.GetSection(DocumentStoreOptions.SectionName))
     .ValidateDataAnnotations();
 
-if (!isLocalDev)
+if (!isLocal)
 {
     documentStoreOptions.ValidateOnStart();
 }
@@ -193,7 +224,7 @@ OptionsBuilder<EmailOptions> emailOptions = builder.Services.AddOptions<EmailOpt
     .Bind(builder.Configuration.GetSection(EmailOptions.SectionName))
     .ValidateDataAnnotations();
 
-if (!isLocalDev)
+if (!isLocal)
 {
     // Same reasoning as Syteline: a deployed environment with no email endpoint should
     // fail the deployment rather than surface as a packet that will not send.
@@ -228,6 +259,17 @@ builder.Services.AddHttpClient<IEmailApiClient, EmailApiClient>((provider, http)
 
 builder.Services.AddScoped<IDistributionService, DistributionService>();
 
+// Carrier paperwork from Piyovi. Not validated on start beyond its shape: a server with
+// no Piyovi key yet starts normally and the packet screen simply offers no pull. Live
+// and UAT keys are not interchangeable - BaseUrl must name the key's environment.
+builder.Services.AddPiyovi(builder.Configuration);
+builder.Services.AddScoped<IPiyoviRetrievalService, PiyoviRetrievalService>();
+
+// Admin > Metrics. The tracker is scoped so each circuit - one open tab - is one visit;
+// it records page views from MainLayout and never throws into the page.
+builder.Services.AddScoped<IUsageTracker, UsageTracker>();
+builder.Services.AddScoped<IMetricsService, MetricsService>();
+
 builder.WebHost.UseWebRoot("wwwroot");
 builder.WebHost.UseStaticWebAssets();
 
@@ -259,6 +301,7 @@ app.MapRazorPages();
 app.MapGet("/documents/{id:int}", async (
     int id,
     bool? download,
+    HttpContext http,
     IDocumentService documents,
     CancellationToken ct) =>
 {
@@ -273,13 +316,17 @@ app.MapGet("/documents/{id:int}", async (
 
     (ShipmentDocument document, Stream content) = found.Value;
 
-    // Inline for preview, attachment when explicitly downloading. The original file
-    // name is what the customer would recognise, so that is what is offered.
-    return Results.File(
-        content,
-        document.ContentType,
-        fileDownloadName: download == true ? document.OriginalFileName : null,
-        enableRangeProcessing: true);
+    // Inline for preview, attachment when explicitly downloading or when the type is not
+    // one a browser renders without running something in it. Either way the header
+    // carries the document's own name - see DocumentDisposition, which owns both halves
+    // of that decision so they can be tested.
+    //
+    // Set here rather than through Results.File(fileDownloadName:), which only ever emits
+    // "attachment" and so cannot name a file it is also showing in place.
+    http.Response.Headers.ContentDisposition = DocumentDisposition.HeaderFor(
+        document.OriginalFileName, document.FileExtension, forceDownload: download == true);
+
+    return Results.File(content, document.ContentType, enableRangeProcessing: true);
 })
 .RequireAuthorization("User");
 
@@ -299,11 +346,17 @@ app.MapGet("/admin/requirements-template.csv", async (
 })
 .RequireAuthorization("Admin");
 
-if (isLocalDev)
+// isLocal, NOT isLocalDev - the comments below always claimed these were unreachable on a
+// deployed environment, and the condition did not match. Every endpoint in this block is
+// unauthenticated by policy, and two of them act: /diagnostics/distribution/send performs
+// a real send, and /diagnostics/syteline/filter runs a caller-supplied IDO filter. If one
+// is ever wanted on a server, map it with .RequireAuthorization("Admin") rather than
+// widening this condition.
+if (isLocal)
 {
     // Local-only diagnostic: proves the Syteline token exchange works without needing
-    // any UI. Mapped only in Local/Development so it is never reachable on a deployed
-    // environment, and it never echoes the password.
+    // any UI. Mapped only in Local so it is never reachable on a deployed environment,
+    // and it never echoes the password.
     app.MapGet("/diagnostics/syteline", async (
         IConfiguration configuration,
         IServiceProvider services,
@@ -506,16 +559,19 @@ if (isLocalDev)
     // way to see how per-document recipients group into messages.
     app.MapGet("/diagnostics/distribution/plan", async (
         int packetId,
+        bool? split,
         IDistributionService distribution,
         CancellationToken ct) =>
     {
-        DistributionPlan plan = await distribution.PlanAsync(packetId, ct);
+        DistributionPlan plan = await distribution.PlanAsync(packetId, split ?? false, ct);
 
         return Results.Json(new
         {
             packetId,
             plan.CanSend,
             plan.Blocked,
+            plan.SplitInto,
+            plan.IsSplit,
             plan.IsOversizedWarning,
             totalBytes = plan.TotalBytes,
             plan.UnroutedDocumentCodes,
@@ -524,7 +580,8 @@ if (isLocalDev)
                 to = m.Recipients.Select(r => r.Email),
                 documents = m.DocumentCodes,
                 files = m.Documents.Select(d => d.OriginalFileName),
-                bytes = m.TotalBytes
+                bytes = m.TotalBytes,
+                part = $"{m.Part} of {m.PartCount}"
             })
         });
     });
@@ -534,10 +591,11 @@ if (isLocalDev)
     // customer's - but it is a real send, and it writes real EmailSend rows.
     app.MapGet("/diagnostics/distribution/send", async (
         int packetId,
+        bool? split,
         IDistributionService distribution,
         CancellationToken ct) =>
     {
-        DistributionResult result = await distribution.SendAsync(packetId, "diagnostics", ct);
+        DistributionResult result = await distribution.SendAsync(packetId, "diagnostics", split ?? false, ct);
 
         return Results.Json(new { packetId, result.Ok, result.SendIds, result.Error });
     });
