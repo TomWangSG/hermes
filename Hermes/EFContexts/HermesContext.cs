@@ -7,8 +7,8 @@ namespace Hermes.EFContexts;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Mapped to tables created by <c>SQL\v1.0\Hermes - Create Tables.sql</c>. The schema is
-/// owned by those scripts, so this context must follow the DDL and there are no
+/// Mapped to tables created by <c>SQL\Hermes - 1 - App Database.sql</c>. The schema is
+/// owned by that script, so this context must follow the DDL and there are no
 /// migrations. If the two ever disagree, the script wins.
 /// </para>
 /// <para>
@@ -257,7 +257,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
-        // Created by SQL\v1.6\Hermes - Usage Tracking.sql. No foreign keys: a visit is not
+        // Created by SQL\Hermes - 1 - App Database.sql, section 5a. No foreign keys: a visit is not
         // about any one shipment, and the table must keep working if one is ever removed.
         modelBuilder.Entity<UsageEvent>(entity =>
         {
@@ -269,7 +269,7 @@ public class HermesContext(DbContextOptions<HermesContext> options) : DbContext(
             entity.HasIndex(e => e.OccurredOn);
         });
 
-        // Created by SQL\v1.7\Hermes - Import History.sql.
+        // Created by SQL\Hermes - 1 - App Database.sql, section 5a.
         modelBuilder.Entity<ImportBatch>(entity =>
         {
             entity.ToTable("ImportBatch");

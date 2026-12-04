@@ -1,7 +1,7 @@
 namespace Hermes.EFModels;
 
 /// <summary>
-/// Entities mapped to the tables created by <c>SQL\v1.0\Hermes - Create Tables.sql</c>.
+/// Entities mapped to the tables created by <c>SQL\Hermes - 1 - App Database.sql</c>.
 /// </summary>
 /// <remarks>
 /// The schema is owned by those scripts, not by EF migrations, matching how SDSFinder and
