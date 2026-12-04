@@ -22,7 +22,7 @@
 
 .PARAMETER ServerInstance
     SQL Server to run against. For the app database this is app-db-dev /
-    app-db-test / app-db-staging / app-db; for the Syteline script it is the
+    app-db-test / app-db-staging / app-db-prod; for the Syteline script it is the
     sl10-* server.
 
 .PARAMETER ScriptPath
@@ -30,17 +30,11 @@
 
 .EXAMPLE
     .\Install-HermesDatabase.ps1 -ServerInstance 'app-db-test.ica.com' `
-        -ScriptPath '.\Hermes\SQL\v1.0\Hermes - App Database.sql'
-
-.EXAMPLE
-    .\Install-HermesDatabase.ps1 -ServerInstance 'app-db-test.ica.com' `
-        -ScriptPath '.\Hermes\SQL\v1.5\Hermes - Piyovi Document Mapping.sql'
-
-    Later versions run after v1.0, in version order.
+        -ScriptPath '.\Hermes\SQL\Hermes - 1 - App Database.sql'
 
 .EXAMPLE
     .\Install-HermesDatabase.ps1 -ServerInstance 'sl10-pilot-db.ica.com' `
-        -ScriptPath '.\Hermes\SQL\v1.0\Hermes - IND_App Permissions.sql'
+        -ScriptPath '.\Hermes\SQL\Hermes - 2 - Syteline.sql'
 #>
 [CmdletBinding(DefaultParameterSetName = 'Integrated')]
 param(

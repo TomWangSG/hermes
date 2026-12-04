@@ -148,7 +148,7 @@ builder.Services.AddHttpClient<ISytelineIdoClient, SytelineIdoClient>((provider,
 
 builder.Services.AddScoped<ISytelineShipmentReader, SytelineShipmentReader>();
 
-// The Hermes application database. Schema is owned by SQL\v1.0\Hermes - Create Tables.sql,
+// The Hermes application database. Schema is owned by SQL\Hermes - 1 - App Database.sql,
 // not by EF migrations, so there is no migration step here and no Migrations folder.
 // A factory rather than a scoped context: in Blazor Server a scoped context lives for the
 // whole circuit and overlapping component operations on one context throw.
